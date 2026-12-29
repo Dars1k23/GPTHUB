@@ -1,0 +1,122 @@
+groups:
+  - name: gpthub
+    rules:
+      - record: gpthub:host:cpu_percent
+        expr: 100 * sum(rate(container_cpu_usage_seconds_total{job="cadvisor",id="/"}[2m])) / sum(machine_cpu_cores{job="cadvisor"})
+      - record: gpthub:host:memory_percent
+        expr: 100 * sum(container_memory_working_set_bytes{job="cadvisor",id="/"}) / sum(machine_memory_bytes{job="cadvisor"})
+      - record: gpthub:host:disk_percent
+        expr: |
+          100 * max by (device) (container_fs_usage_bytes{job="cadvisor",id="/",device=~"/dev/.*",device!="/dev/shm"})
+          / max by (device) (container_fs_limit_bytes{job="cadvisor",id="/",device=~"/dev/.*",device!="/dev/shm"} > 0)
+      - alert: HealthCheckFailed
+        expr: probe_success{job="health"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ошибка проверки {{ $labels.check }}"
+      - alert: ScrapeFailed
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus не получает метрики {{ $labels.instance }}"
+      - alert: HighCPU
+        expr: gpthub:host:cpu_percent > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Загрузка CPU выше 85% в течение 5 минут"
+      - alert: HighMemory
+        expr: gpthub:host:memory_percent > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Рабочий набор памяти выше 90% в течение 5 минут"
+      - alert: LowDiskSpace
+        expr: gpthub:host:disk_percent > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "На {{ $labels.device }} занято более 85% пространства"
+      - alert: ContainerOOM
+        expr: increase(container_oom_events_total{job="cadvisor",service!=""}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Нехватка памяти в {{ $labels.project }}/{{ $labels.service }}"
+  - name: home_server
+    rules:
+      - record: gpthub:home:cpu_percent
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job="home_server",mode="idle"}[2m])))
+      - record: gpthub:home:memory_percent
+        expr: 100 * (1 - node_memory_MemAvailable_bytes{job="home_server"} / node_memory_MemTotal_bytes{job="home_server"})
+      - record: gpthub:home:disk_percent
+        expr: 100 * (1 - node_filesystem_avail_bytes{job="home_server",mountpoint="/"} / node_filesystem_size_bytes{job="home_server",mountpoint="/"})
+      - alert: HomeOllamaUnavailable
+        expr: probe_success{job="home_server_ollama"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ollama недоступна с Mac mini через Tailscale"
+      - alert: HomeCollectorFailed
+        expr: gpthub_collector_success{job="home_server"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ошибка сбора метрик {{ $labels.collector }} на {{ $labels.instance }}"
+      - alert: HomeMetricsStale
+        expr: time() - gpthub_metrics_timestamp_seconds{job="home_server"} > 60
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Сборщик GPU и Ollama не обновляет данные"
+      - alert: HomeHighCPU
+        expr: gpthub:home:cpu_percent > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Загрузка CPU на Ubuntu выше 90% в течение 10 минут"
+      - alert: HomeLowMemory
+        expr: gpthub:home:memory_percent > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "На Ubuntu доступно менее 10% оперативной памяти"
+      - alert: HomeLowDiskSpace
+        expr: gpthub:home:disk_percent > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "На корневом разделе Ubuntu осталось менее 15% доступного места"
+      - alert: HomeHighGPUTemperature
+        expr: gpthub_gpu_temperature_celsius{job="home_server"} >= 85
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Температура {{ $labels.name }} достигла 85 °C"
+      - alert: HomeHighCPUTemperature
+        expr: max by (instance) (node_hwmon_temp_celsius{job="home_server",chip=~"platform_coretemp.*"}) >= 90
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Температура процессора Ubuntu достигла 90 °C"
+      - alert: HomeOOM
+        expr: increase(node_vmstat_oom_kill{job="home_server"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "На Ubuntu завершён процесс из-за нехватки памяти"

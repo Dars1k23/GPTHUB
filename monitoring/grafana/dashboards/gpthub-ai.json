@@ -1,0 +1,1905 @@
+{
+  "uid": "gpthub-ai",
+  "title": "GPTHUB · GPU и Ollama",
+  "description": "home_server · RTX 5070. Данные nvidia-smi, Ollama /api/ps и cgroup службы ollama.service. Данные GPU опрашиваются раз в 15 секунд.",
+  "tags": [
+    "GPTHUB",
+    "home_server",
+    "Ubuntu"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "15s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "panels": [
+    {
+      "title": "Ollama · API",
+      "id": 1,
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "probe_success{job=\"home_server_ollama\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Запрос /api/version с Mac mini через Tailscale. Проверка не запускает генерацию.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 1,
+                "color": "green"
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Сбой",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Работает",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Загружено моделей",
+      "id": 2,
+      "type": "stat",
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_models_loaded{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Количество моделей в /api/ps. Ноль означает, что Ollama освободила модель после простоя.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · вычисления",
+      "id": 3,
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_utilization_percent{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Доля времени, когда GPU выполняла вычисления. Это мгновенный срез nvidia-smi.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "Нет данных",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              },
+              {
+                "value": 70,
+                "color": "#73BF69"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "VRAM · занято",
+      "id": 4,
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * gpthub_gpu_memory_used_bytes{job=\"home_server\"} / gpthub_gpu_memory_total_bytes{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Занятая видеопамять по данным драйвера. Высокое значение при низкой загрузке нормально для модели в памяти.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "Нет данных",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              },
+              {
+                "value": 90,
+                "color": "orange"
+              },
+              {
+                "value": 98,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · температура",
+      "id": 5,
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_temperature_celsius{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Температура ядра NVIDIA. Правило тревоги срабатывает на 85 °C через три минуты.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 75,
+                "color": "orange"
+              },
+              {
+                "value": 85,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · мощность",
+      "id": 6,
+      "type": "stat",
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_power_watts{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Текущее энергопотребление видеокарты по данным nvidia-smi.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Модель в памяти",
+      "id": 7,
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 10,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_model_bytes{job=\"home_server\"}",
+          "legendFormat": "{{model}}",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Имя активной модели Ollama. После выгрузки поле станет пустым.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Модель выгружена",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "name",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Контекст · токены",
+      "id": 8,
+      "type": "stat",
+      "gridPos": {
+        "x": 10,
+        "y": 4,
+        "w": 5,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_model_context_tokens{job=\"home_server\"}",
+          "legendFormat": "{{model}}",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Выделенный размер контекста активной модели. Число не отражает длину текущего диалога.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет модели",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Свободно VRAM",
+      "id": 9,
+      "type": "stat",
+      "gridPos": {
+        "x": 15,
+        "y": 4,
+        "w": 5,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_memory_total_bytes{job=\"home_server\"} - gpthub_gpu_memory_used_bytes{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Видеопамять, доступная для новых запросов и приложений.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 536870912,
+                "color": "orange"
+              },
+              {
+                "value": 1073741824,
+                "color": "green"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · вентиляторы",
+      "id": 10,
+      "type": "stat",
+      "gridPos": {
+        "x": 20,
+        "y": 4,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_fan_percent{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Скорость относительно максимума. При низкой температуре вентиляторы могут остановиться.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "Нет данных",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Вычисления и загрузка памяти GPU",
+      "id": 11,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_utilization_percent{job=\"home_server\"}",
+          "legendFormat": "GPU",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_gpu_memory_controller_percent{job=\"home_server\"}",
+          "legendFormat": "Контроллер памяти",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "100 * gpthub_gpu_memory_used_bytes{job=\"home_server\"} / gpthub_gpu_memory_total_bytes{job=\"home_server\"}",
+          "legendFormat": "VRAM · занято",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "График разделяет занятость вычислительных блоков, контроллера памяти и объём занятой VRAM.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "Нет данных",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Видеопамять · драйвер и Ollama",
+      "id": 12,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_memory_total_bytes{job=\"home_server\"}",
+          "legendFormat": "Всего",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_gpu_memory_used_bytes{job=\"home_server\"}",
+          "legendFormat": "Занято · NVIDIA",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(gpthub_ollama_model_vram_bytes{job=\"home_server\"}) or vector(0)",
+          "legendFormat": "Модели Ollama",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Показания драйвера включают буферы и другие приложения. Величина Ollama — сумма size_vram активных моделей.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Модель · размещение в памяти",
+      "id": 13,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_model_ram_bytes{job=\"home_server\"}",
+          "legendFormat": "RAM · {{model}}",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_ollama_model_vram_bytes{job=\"home_server\"}",
+          "legendFormat": "VRAM · {{model}}",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Размер активной модели по /api/ps. Оценка RAM равна size минус size_vram. Веса на диске и системный файловый кеш в эти значения не входят.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 40,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Ollama · CPU и потоки",
+      "id": 14,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(gpthub_ollama_cpu_seconds_total{job=\"home_server\"}[2m])",
+          "legendFormat": "Занято ядер",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "count(node_cpu_seconds_total{job=\"home_server\",mode=\"idle\"})",
+          "legendFormat": "Доступно ядер",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Нагрузка cgroup в количестве занятых логических ядер, усреднённая за две минуты. Линия лимита показывает число ядер сервера.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Ollama · память процесса и кеш",
+      "id": 15,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_memory_bytes{job=\"home_server\"}",
+          "legendFormat": "Всего · cgroup",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_ollama_anon_bytes{job=\"home_server\"}",
+          "legendFormat": "Анонимная память",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "gpthub_ollama_file_cache_bytes{job=\"home_server\"}",
+          "legendFormat": "Файловый кеш",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "gpthub_ollama_swap_bytes{job=\"home_server\"}",
+          "legendFormat": "Swap",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "E",
+          "expr": "node_memory_MemAvailable_bytes{job=\"home_server\"}",
+          "legendFormat": "Доступно на сервере",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Суммарная память cgroup включает файловый кеш. Учитывайте доступную RAM сервера при оценке давления на память.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "GPU · температура и вентиляторы",
+      "id": 16,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_temperature_celsius{job=\"home_server\"}",
+          "legendFormat": "Температура",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_gpu_fan_percent{job=\"home_server\"}",
+          "legendFormat": "Вентилятор",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Температура ядра и скорость охлаждения. У вентиляторов отдельная шкала справа.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Вентилятор"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "GPU · мощность",
+      "id": 17,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_power_watts{job=\"home_server\"}",
+          "legendFormat": "Потребление",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_gpu_power_limit_watts{job=\"home_server\"}",
+          "legendFormat": "Лимит",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Потребление графического процессора и ограничение мощности драйвера.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "GPU · частоты",
+      "id": 18,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_graphics_clock_hertz{job=\"home_server\"}",
+          "legendFormat": "Ядро",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_gpu_memory_clock_hertz{job=\"home_server\"}",
+          "legendFormat": "Память",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Частоты ядра GPU и видеопамяти. При простое драйвер понижает частоты.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "hertz",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Ollama и сбор метрик",
+      "id": 19,
+      "type": "state-timeline",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "probe_success{job=\"home_server_ollama\"}",
+          "legendFormat": "API с Mac mini",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "node_systemd_unit_state{job=\"home_server\",name=\"ollama.service\",state=\"active\"}",
+          "legendFormat": "Служба Ollama",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "gpthub_collector_success{job=\"home_server\",collector=\"gpu\"}",
+          "legendFormat": "NVIDIA",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "gpthub_collector_success{job=\"home_server\",collector=\"ollama\"}",
+          "legendFormat": "Ollama · /api/ps",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "E",
+          "expr": "gpthub_collector_success{job=\"home_server\",collector=\"ollama_cgroup\"}",
+          "legendFormat": "Счётчики cgroup",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Сравните ответ API через Tailscale с локальным состоянием службы и результатами чтения NVIDIA.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 1,
+                "color": "green"
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Сбой",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Работает",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "alignValue": "center",
+        "rowHeight": 0.75,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "title": "Время ответа API и датчиков",
+      "id": 20,
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "probe_duration_seconds{job=\"home_server_ollama\"}",
+          "legendFormat": "API через VPN",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "gpthub_collector_duration_seconds{job=\"home_server\",collector=~\"gpu|ollama\"}",
+          "legendFormat": "Сбор · {{collector}}",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Время вызова Ollama /api/version через VPN и длительность локального опроса /api/ps. Это не время генерации текста.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "lineInterpolation": "linear"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "title": "Потоки и процессы Ollama",
+      "id": 21,
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_ollama_tasks{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Задачи cgroup Ollama, включая дочерние процессы.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "Возраст данных GPU",
+      "id": 22,
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 48,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - gpthub_metrics_timestamp_seconds{job=\"home_server\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Время с завершения последнего опроса на Ubuntu.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 35,
+                "color": "orange"
+              },
+              {
+                "value": 60,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · режим питания",
+      "id": 23,
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_info{job=\"home_server\"}",
+          "legendFormat": "{{pstate}}",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "P0 — наивысший режим производительности, P8 — режим низкого энергопотребления.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "name",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "title": "GPU · модель",
+      "id": 24,
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 48,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "gpthub-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gpthub_gpu_info{job=\"home_server\"}",
+          "legendFormat": "{{name}}",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "gpthub-prometheus"
+          }
+        }
+      ],
+      "description": "Графический адаптер, который видит NVIDIA SMI.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Нет данных",
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "#5794F2"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "name",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "Ubuntu Server →",
+      "url": "/d/gpthub-home",
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Обзор GPTHUB →",
+      "url": "/d/gpthub-overview",
+      "keepTime": true,
+      "targetBlank": false
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "editable": true
+}

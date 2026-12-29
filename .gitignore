@@ -3,4 +3,10 @@ prometheus_data/
 grafana_data/
 *.db
 .env
+.secrets/
 __pycache__
+rag-engine-v1.0/.venv/
+rag-engine-v1.0/storage/
+rag-engine-v1.1/.venv/
+rag-engine-v1.1/data/
+rag-engine-v1.1/corpus/

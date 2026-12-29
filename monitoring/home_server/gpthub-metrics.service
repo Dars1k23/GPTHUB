@@ -1,0 +1,16 @@
+[Unit]
+Description=GPTHUB GPU and application metrics for Node Exporter
+After=prometheus-node-exporter.service
+
+[Service]
+Type=oneshot
+User=prometheus
+Group=prometheus
+ExecStart=/usr/bin/python3 /usr/local/libexec/gpthub-metrics.py
+TimeoutStartSec=12
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gpthub-metrics
+PrivateTmp=true
+UMask=0027

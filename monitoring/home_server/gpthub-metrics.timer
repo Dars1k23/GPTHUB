@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect GPTHUB GPU and application metrics every 15 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

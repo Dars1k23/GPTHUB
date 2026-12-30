@@ -16,7 +16,22 @@ class RAGLog:
         self.retrieval_ms = 0
         self.context_tokens = 0
         self.chat_mode = None
+        self.skill_search = []
         self.generation_start = None
+        self.usage = None
+
+    def record_usage(self, result, window):
+        prompt = result.get("prompt_eval_count")
+        generated = result.get("eval_count")
+        if any(type(n) is not int or n < 0 for n in (prompt, generated)):
+            return
+        self.usage = {
+            "prompt_tokens": prompt,
+            "completion_tokens": generated,
+            "total_tokens": prompt + generated,
+            "context_window": window,
+            "context_remaining": max(0, window - prompt - generated),
+        }
 
     def record_search(self, result, top_k):
         self.top_k = top_k
@@ -52,6 +67,9 @@ class RAGLog:
         ]
         if self.chat_mode:
             lines.append(f"chat_mode={self.chat_mode}")
+        lines.extend(self.skill_search)
+        if self.usage:
+            lines.extend(f"{key}={value}" for key, value in self.usage.items())
         lines.extend([
             f"top_k={self.top_k}",
             f"retrieved_chunks={self.retrieved_chunks}",

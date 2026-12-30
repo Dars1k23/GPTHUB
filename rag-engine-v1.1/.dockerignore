@@ -2,4 +2,7 @@
 !requirements.txt
 !src/
 !src/*.py
+!src/tools/
+!src/tools/*.py
+!src/tools/diagram.html
 !serve.py

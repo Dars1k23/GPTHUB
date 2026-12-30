@@ -27,5 +27,29 @@ if source.count(anchor) != 1:
 source = source.replace(anchor, anchor + """    if form_data.get('model') == 'gpthub-rag':
         file_context_enabled = False
 """)
+# Send the access-filtered catalog as structured data, including on tool follow-ups.
+anchor = "        if skill_tools_enabled and skill_manifest:\n"
+if source.count(anchor) != 1:
+    raise SystemExit("Open WebUI changed skill discovery. Review the RAG integration.")
+source = source.replace(anchor, """        if form_data.get('model') == 'gpthub-rag' and skill_tools_enabled:
+            metadata['rag_skills'] = [
+                {'id': skill.id, 'name': skill.name, 'description': skill.description or ''}
+                for skill in available_skills
+            ] + [
+                {'id': skill['id'], 'name': skill['name'], 'description': skill.get('description') or ''}
+                for skill in machine_skills
+            ]
+        elif skill_tools_enabled and skill_manifest:
+""")
+compile(source, str(middleware), "exec")
 middleware.write_text(source)
+
+# Enable inline visuals for the RAG model unless the administrator overrides it.
+tools = Path("/app/backend/open_webui/utils/tools.py")
+source = tools.read_text()
+anchor = "is_builtin_tool_enabled('visualizations', False)"
+if source.count(anchor) != 1:
+    raise SystemExit("Open WebUI changed its visualization settings. Review the RAG integration.")
+source = source.replace(anchor, "is_builtin_tool_enabled('visualizations', model.get('id') == 'gpthub-rag')")
+tools.write_text(source)
 PY

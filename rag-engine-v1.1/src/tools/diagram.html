@@ -1,0 +1,124 @@
+<style>
+  .diagram {font:inherit;color:var(--owui-text);display:grid;gap:.8rem}
+  .diagram-plot {position:relative;display:grid;gap:2.2rem;padding:.3rem 0}
+  .diagram-row {display:flex;justify-content:center;align-items:stretch;gap:.45rem;z-index:1}
+  .diagram-node {flex:1;max-width:12rem;min-width:0;min-height:3rem;padding:.55rem .3rem;
+    background:var(--owui-surface);border:1px solid var(--owui-border);color:inherit;
+    border-radius:.6rem;overflow-wrap:anywhere;line-height:1.28;cursor:pointer}
+  .diagram-node[aria-pressed=true] {border-color:var(--owui-accent);
+    background:color-mix(in srgb,var(--owui-accent) 15%,var(--owui-surface))}
+  .diagram-node.related {border-color:var(--owui-accent)}
+  .diagram-node:focus-visible {outline:2px solid var(--owui-accent);outline-offset:2px}
+  .diagram canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .diagram-info {padding:.75rem .9rem;border-left:3px solid var(--owui-accent);background:var(--owui-surface)}
+  .diagram-info p {margin:.3rem 0 0}
+  .diagram-links {display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.4rem}
+  .diagram-links button {font:inherit;color:inherit;cursor:pointer}
+  @media(max-width:540px) {
+    .diagram-row {flex-wrap:wrap}
+    .diagram-node {flex:1 1 43%;max-width:100%}
+    .diagram-plot {gap:.7rem}
+    .diagram canvas {display:none}
+  }
+</style>
+<div class="diagram">
+  <div class="diagram-plot"><canvas aria-hidden="true"></canvas></div>
+  <div class="diagram-info" aria-live="polite">
+    <strong></strong><p></p><div class="diagram-links"></div>
+  </div>
+</div>
+<script>
+(() => {
+  const graph = /*DIAGRAM_DATA*/;
+  const root = document.querySelector('.diagram');
+  const plot = root.querySelector('.diagram-plot');
+  const canvas = root.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const rows = new Map();
+  const buttons = [];
+  let selected = 1;
+  graph.nodes.forEach((node, index) => {
+    if (!rows.has(node.row)) {
+      const row = document.createElement('div');
+      row.className = 'diagram-row';
+      rows.set(node.row, row);
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'diagram-node';
+    button.textContent = node.label;
+    button.addEventListener('click', () => select(index + 1));
+    rows.get(node.row).append(button);
+    buttons.push(button);
+  });
+  for (const key of [...rows.keys()].sort((a,b) => a-b)) plot.append(rows.get(key));
+
+  function draw() {
+    const bounds = plot.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.round(bounds.width * scale);
+    canvas.height = Math.round(bounds.height * scale);
+    ctx.scale(scale, scale);
+    const css = getComputedStyle(root);
+    const boxes = buttons.map(button => button.getBoundingClientRect());
+    const center = box => box.left - bounds.left + box.width / 2;
+    const port = (id, edge, side) => {
+      const peers = graph.edges.filter(e => e[side] === id);
+      const box = boxes[id-1];
+      return center(box) + box.width * ((peers.indexOf(edge)+1)/(peers.length+1)-.5) * .78;
+    };
+    const active = edge => edge.source === selected || edge.target === selected;
+    const edges = [...graph.edges].sort((a,b) => Number(active(a))-Number(active(b)));
+    for (const edge of edges) {
+      const from = boxes[edge.source-1], to = boxes[edge.target-1];
+      const down = to.top > from.bottom;
+      const x = port(edge.source,edge,'source'), end = port(edge.target,edge,'target');
+      const y = (down ? from.bottom : from.top) - bounds.top;
+      const dest = (down ? to.top : to.bottom) - bounds.top;
+      const middle = y + (dest-y)*.5;
+      ctx.strokeStyle = css.getPropertyValue(active(edge) ? '--owui-accent' : '--owui-muted').trim();
+      ctx.globalAlpha = active(edge) ? 1 : .55;
+      ctx.lineWidth = active(edge) ? 2.4 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x,y);
+      ctx.lineTo(x,middle);
+      ctx.lineTo(end,middle);
+      ctx.lineTo(end,dest);
+      const delta = down ? -5 : 5;
+      ctx.moveTo(end-4,dest+delta);
+      ctx.lineTo(end,dest);
+      ctx.lineTo(end+4,dest+delta);
+      ctx.stroke();
+    }
+  }
+
+  function select(id) {
+    selected = id;
+    const node = graph.nodes[id-1];
+    root.querySelector('strong').textContent = node.label;
+    root.querySelector('p').textContent = node.detail;
+    const links = root.querySelector('.diagram-links');
+    links.replaceChildren();
+    const related = new Set();
+    for (const edge of graph.edges) {
+      if (edge.source !== id && edge.target !== id) continue;
+      const outgoing = edge.source === id;
+      const other = outgoing ? edge.target : edge.source;
+      related.add(other);
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.textContent = (outgoing ? '→ ' : '← ') + graph.nodes[other-1].label;
+      link.addEventListener('click', () => select(other));
+      links.append(link);
+    }
+    buttons.forEach((button,i) => {
+      button.setAttribute('aria-pressed',String(i+1 === id));
+      button.classList.toggle('related',related.has(i+1));
+    });
+    draw();
+  }
+  select(1);
+  new ResizeObserver(draw).observe(plot);
+  window.addEventListener('openwebui:contextchange',draw);
+})();
+</script>

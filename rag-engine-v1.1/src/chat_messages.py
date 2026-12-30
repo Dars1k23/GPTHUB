@@ -1,7 +1,10 @@
 """Adapt Open WebUI messages for retrieval and Ollama."""
+import re
+
 from pydantic import BaseModel, Field
 
-from .web_tools import WEB_TOOLS, arguments
+from .tools import SUPPORTED_TOOLS, arguments
+from .tools.skills import NAME as VIEW_SKILL
 
 
 class Message(BaseModel):
@@ -9,48 +12,76 @@ class Message(BaseModel):
     content: str | list[dict] | None = None
     tool_calls: list[dict] = Field(default_factory=list)
     tool_call_id: str | None = None
+    usage: dict | None = None
 
     def text(self):
         if isinstance(self.content, list):
-            return "\n".join(
+            text = "\n".join(
                 item["text"] for item in self.content
                 if item.get("type") in ("text", "input_text", "output_text")
                 and isinstance(item.get("text"), str)
             )
+            if self.role == "user" and self.image_urls():
+                return re.sub(r"^<attached_files>.*?</attached_files>\s*", "", text, count=1, flags=re.DOTALL)
+            return text
         return self.content or ""
 
+    def image_urls(self):
+        if self.role != "user" or not isinstance(self.content, list):
+            return []
+        urls = []
+        for item in self.content:
+            if item.get("type") not in ("image_url", "input_image"):
+                continue
+            url = item.get("image_url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if not isinstance(url, str) or not url:
+                raise ValueError("Не удалось получить изображение из Open WebUI.")
+            urls.append(url)
+        return urls
 
-def text_messages(messages, *, web_history=None):
-    """Keep the user query separate from native web calls on the current turn."""
+
+def text_messages(messages, *, tool_history=None):
+    """Keep the user query separate from native tool calls on the current turn."""
     history = []
     tool_names = {}
     tool_context = []
     last_user = max((i for i, msg in enumerate(messages) if msg.role == "user"), default=-1)
     for i, message in enumerate(messages):
         content = message.text()
-        native = web_history is not None and i > last_user
+        native = tool_history is not None and i > last_user
         if message.role == "assistant":
-            web_calls = []
+            calls = []
             for call in message.tool_calls:
                 function = call.get("function") or {}
                 if call.get("id") and isinstance(function, dict):
                     name = function.get("name")
                     tool_names[call["id"]] = name
-                    if native and name in WEB_TOOLS:
-                        web_calls.append({"function": {"name": name, "arguments": arguments(function)}})
-            if web_calls:
-                web_history.append({"role": "assistant", "content": content, "tool_calls": web_calls})
+                    if native and name in SUPPORTED_TOOLS:
+                        calls.append({"function": {"name": name, "arguments": arguments(function)}})
+            if calls:
+                tool_history.append({"role": "assistant", "content": content, "tool_calls": calls})
                 continue
         if message.role == "tool":
             name = tool_names.get(message.tool_call_id)
-            if native and name in WEB_TOOLS:
-                web_history.append({"role": "tool", "tool_name": name, "content": content})
+            if name == "list_available_skills" or (name == VIEW_SKILL and not native):
+                continue
+            # Ollama retains system messages when trimming history. Keep completed
+            # turns' answers, but don't promote old pages to permanent instructions.
+            if i < last_user and name in SUPPORTED_TOOLS:
+                continue
+            if native and name in SUPPORTED_TOOLS:
+                tool_history.append({"role": "tool", "tool_name": name, "content": content})
             elif content.strip():
                 tool_context.append((name, content))
             continue
         if message.role == "assistant" and not content.strip():
             continue
-        history.append({"role": message.role, "content": content})
+        entry = {"role": message.role, "content": content}
+        if i < last_user and (images := message.image_urls()):
+            entry["images"] = images
+        history.append(entry)
 
     if not history or history[-1]["role"] != "user":
         raise ValueError("Нужен текстовый вопрос")

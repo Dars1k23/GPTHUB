@@ -19,17 +19,24 @@ _FOLLOW_UP = re.compile(
     r"этого|этой|этих|такой|this|that|it|they)\b",
     re.IGNORECASE,
 )
+_VISUALIZATION = re.compile(
+    r"\b(?:вызови(?:те)?|используй(?:те)?|call|use)\s+(?:инструмент\s+)?"
+    r"`?render_visualization\b",
+    re.IGNORECASE,
+)
 
 
-def chat_only(query):
+def chat_only(query, document_ids=None, *, has_images=False):
     query = query.strip()
-    return bool(_SMALL_TALK.fullmatch(query) or query.startswith("### Task:"))
+    if _SMALL_TALK.fullmatch(query) or query.startswith("### Task:"):
+        return True
+    return bool((has_images or _VISUALIZATION.search(query)) and not document_ids and not _DOCUMENTS.search(query))
 
 
 def chat_context(engine, query, history, document_ids=None, *, log=None):
     """Return a context and the source of the routing decision for one turn."""
     query = query.strip()
-    if chat_only(query):
+    if chat_only(query, document_ids):
         return "", "chat"
 
     explicit = bool(document_ids or _DOCUMENTS.search(query))

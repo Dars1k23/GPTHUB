@@ -19,6 +19,7 @@ from .embeddings import EmbeddingModel
 from .runtime import corpus_files, open_engine
 from .loaders import LOADERS
 from .retention import expire_documents
+from .tools.skills import SkillIndex
 
 
 log = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ class UserIndexes:
         if self.ttl <= 0:
             raise ValueError("RAG_ATTACHMENT_TTL_DAYS must be positive")
         self.base = EmbeddingModel(batch_size=4)
+        self.skills = SkillIndex(self.base)
         self.tokenizer = deepcopy(self.base.model.tokenizer)
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag-index")
         self.active = OrderedDict()
@@ -178,7 +180,7 @@ class UserIndexes:
                 log.exception("RAG cleanup failed, retrying on next pass")
 
     def search(self, user_id, query, history, document_ids, request_log=None):
-        if chat_only(query):
+        if chat_only(query, document_ids):
             return "", "chat"
         active = self.active[user_id]
         with active.engine.index_lock:

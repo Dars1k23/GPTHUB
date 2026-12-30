@@ -1,12 +1,16 @@
 # GPTHUB
 
-Самохостящаяся AI-платформа на базе [Open WebUI](https://github.com/open-webui/open-webui) с собственным пайплайном, базой данных и полноценным стеком мониторинга (Prometheus + Grafana + cAdvisor). Проект развёрнут на одном VPS и служит полигоном для практики DevOps: контейнеризация, мониторинг, нагрузочное тестирование.
+GPTHUB объединяет чаты Open WebUI, локальный Qwen с поиском по документам и модели через OpenRouter. В домашней конфигурации Docker Compose работает на Mac mini, а Ollama запускает Qwen на Ubuntu-сервере через Tailscale.
+
+**[Руководство по Qwen и RAG](rag-engine-v1.1/README.md)** описывает работу с [фотографиями](rag-engine-v1.1/README.md#фотографии-и-скриншоты), документами, памятью, веб-поиском, [интерактивными визуализациями](rag-engine-v1.1/README.md#визуализации), статусами и логами. Там же есть [автовыбор скиллов](rag-engine-v1.1/README.md#автовыбор-скиллов), [список инструментов Qwen](rag-engine-v1.1/README.md#инструменты-qwen) и [история изменений](rag-engine-v1.1/README.md#история-изменений).
 
 ## Архитектура
 
 | Сервис | Назначение | Порт на хосте |
 |---|---|---|
 | Open WebUI | веб-интерфейс чата | 3000 |
+| RAG (`gpthub-rag`) | поиск по документам и запросы к Ollama | 8000 внутри сети Docker |
+| Qdrant | векторный индекс документов | `127.0.0.1:6333` |
 | Pipelines (`pipelines_logic/`) | собственная логика обработки запросов, интеграция с MWS API | 9099 |
 | PostgreSQL | база данных Open WebUI | только внутри сети Docker |
 | Prometheus | сбор метрик | только внутри сети Docker |
@@ -22,22 +26,45 @@
 ├── docker-compose.yml     # описание стека
 ├── prometheus.yml         # цели сбора метрик
 ├── pipelines_logic/       # код пайплайнов
-├── k6/                    # сценарии нагрузочного тестирования
-├── .env.example           # шаблон переменных окружения (без значений)
+├── rag-engine-v1.1/       # поиск, API чата и интеграция с Open WebUI
+│   └── src/tools/         # инструменты Qwen и обработка их вызовов
+├── monitoring/            # дашборды, правила и метрики Ubuntu
+├── AGENTS.md              # правила обновления документации
 └── README.md
 ```
 
-Данные (`postgres_data/`, тома Prometheus и Grafana) и файл `.env` в репозиторий не попадают, они перечислены в `.gitignore`.
+Локальные данные, `.env`, каталог `.secrets/` и документы пользователей исключены из Git через `.gitignore`.
 
 ## Быстрый старт
 
 ```bash
 git clone git@github.com:Dars1k23/GPTHUB.git
 cd GPTHUB
-cp .env.example .env        # заполните значения
-docker compose up -d
-docker compose ps           # все сервисы должны быть Up / healthy
 ```
+
+Создайте в корне проекта файл `.env` с переменными из таблицы ниже. Для запуска Open WebUI и RAG нужны два файла секретов. На новой установке создайте их один раз. При повторном запуске используйте существующие файлы.
+
+```bash
+mkdir -p .secrets
+(umask 077 && set -C && openssl rand -hex 32 > .secrets/rag_db)
+(umask 077 && set -C && openssl rand -hex 32 > .secrets/rag_jwt)
+```
+
+Сначала запустите Open WebUI. При первом запуске дождитесь, пока он создаст таблицы в PostgreSQL. Они нужны скрипту `rag-db-init`.
+
+```bash
+docker compose up -d --build open-webui
+docker compose ps open-webui
+```
+
+Когда Open WebUI станет `healthy`, запустите RAG и мониторинг.
+
+```bash
+docker compose --profile rag up -d --build
+docker compose --profile rag ps -a
+```
+
+Для `rag-db-init` штатный результат — `Exited (0)`. При первом запуске RAG загружает модель эмбеддингов. [Подключите модель в Open WebUI](rag-engine-v1.1/README.md#подключение-qwen).
 
 После запуска:
 - Open WebUI: `http://<адрес-сервера>:3000`
@@ -53,6 +80,9 @@ docker compose ps           # все сервисы должны быть Up / h
 | `MWS_API_KEY` | ключ MWS API для пайплайна |
 | `PIPELINES_API_KEY` | ключ доступа к Pipelines |
 | `GF_SECURITY_ADMIN_PASSWORD` | пароль администратора Grafana |
+| `RAG_QDRANT_KEY` | обязательный ключ Qdrant. Compose передаёт одно значение серверу и клиенту RAG |
+| `OLLAMA_BASE_URL` | адрес Ollama, доступный из контейнера RAG, например `http://<адрес-сервера>:11434` |
+| `OLLAMA_MODEL` | имя установленной модели Ollama. По умолчанию `qwen4:35b-a3b-q4_K_M` |
 
 Пароль базы нельзя менять только правкой `.env`: в уже инициализированной базе он останется прежним. Смену делайте через `ALTER USER` внутри контейнера.
 
@@ -105,7 +135,7 @@ Soak-тест (постоянная нагрузка порядка 120 запр
 
 ## Безопасность
 
-- Секреты хранятся только в `.env` (в репозитории только `.env.example`).
+- Ключи сервисов хранятся в `.env`. Пароль пользователя PostgreSQL для RAG хранится в `.secrets/rag_db`, ключ подписи запросов Open WebUI — в `.secrets/rag_jwt`.
 - Порты 3000, 3001 и 9099 желательно не публиковать в интернет: привяжите их к адресу VPN-интерфейса или к `127.0.0.1` и ходите через Tailscale.
 - Ключи внешних API периодически перевыпускайте, пароли по умолчанию (`admin`, `0000`) замените на случайные значения.
 

@@ -30,6 +30,14 @@ class ChatContextTests(unittest.TestCase):
         self.engine.search.return_value.reranked[0].retrieval_score = 0.1
         self.assertEqual(chat_context(self.engine, "QZ-7419", [])[1], "bm25")
 
+    def test_visualization_uses_documents_only_when_requested(self):
+        query = "Вызови `render_visualization` и покажи график y = ax²"
+        self.assertEqual(chat_context(self.engine, query, []), ("", "chat"))
+        self.engine.search.assert_not_called()
+        self.assertEqual(chat_context(self.engine, query, [], ["doc"])[1], "dense")
+        self.engine.search.assert_called_once_with(query, top_k=10, document_id=["doc"])
+        self.assertEqual(chat_context(self.engine, query + " по моим документам", [])[1], "dense")
+
     def test_follow_up_and_history(self):
         history = [
             {"role": "user", "content": "Кто принимает контейнер?"},

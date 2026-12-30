@@ -1,5 +1,7 @@
-"""Adapt Open WebUI tool history to the text-only Ollama chat provider."""
+"""Adapt Open WebUI messages for retrieval and Ollama."""
 from pydantic import BaseModel, Field
+
+from .web_tools import WEB_TOOLS, arguments
 
 
 class Message(BaseModel):
@@ -18,21 +20,33 @@ class Message(BaseModel):
         return self.content or ""
 
 
-def text_messages(messages):
-    """Keep the original question even when Open WebUI appends a tool result."""
+def text_messages(messages, *, web_history=None):
+    """Keep the user query separate from native web calls on the current turn."""
     history = []
     tool_names = {}
     tool_context = []
-    for message in messages:
+    last_user = max((i for i, msg in enumerate(messages) if msg.role == "user"), default=-1)
+    for i, message in enumerate(messages):
         content = message.text()
+        native = web_history is not None and i > last_user
         if message.role == "assistant":
+            web_calls = []
             for call in message.tool_calls:
                 function = call.get("function") or {}
                 if call.get("id") and isinstance(function, dict):
-                    tool_names[call["id"]] = function.get("name")
+                    name = function.get("name")
+                    tool_names[call["id"]] = name
+                    if native and name in WEB_TOOLS:
+                        web_calls.append({"function": {"name": name, "arguments": arguments(function)}})
+            if web_calls:
+                web_history.append({"role": "assistant", "content": content, "tool_calls": web_calls})
+                continue
         if message.role == "tool":
-            if content.strip():
-                tool_context.append((tool_names.get(message.tool_call_id), content))
+            name = tool_names.get(message.tool_call_id)
+            if native and name in WEB_TOOLS:
+                web_history.append({"role": "tool", "tool_name": name, "content": content})
+            elif content.strip():
+                tool_context.append((name, content))
             continue
         if message.role == "assistant" and not content.strip():
             continue

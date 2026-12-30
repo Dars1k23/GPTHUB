@@ -88,6 +88,10 @@ services:
         # - PIPELINES_URLS=http://pipelines:9099
       - ENABLE_SIGNUP=True
       - DEFAULT_MODELS=main
+      - ENABLE_WEB_SEARCH=true
+      - WEB_SEARCH_ENGINE=duckduckgo
+      - DDGS_BACKEND=auto
+      - WEB_FETCH_MAX_CONTENT_LENGTH=5000
       - OPENAI_API_BASE_URL=https://openrouter.ai/api/v1
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     volumes:

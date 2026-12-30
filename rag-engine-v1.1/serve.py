@@ -18,13 +18,16 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from src.generator import OllamaGenerator
+from src.chat_context import chat_only
 from src.chat_messages import Message, text_messages
+from src.generator import OllamaGenerator
 from src.request_log import RAGLog
 from src.user_indexes import UserIndexes
+from src.web_tools import available_tools, openai_calls
 
 
 MODEL_ID = "gpthub-rag"
+MAX_WEB_CALLS = 5
 generator = OllamaGenerator(
     model=os.getenv("OLLAMA_MODEL", "qwen4:35b-a3b-q4_K_M"),
     base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
@@ -90,6 +93,8 @@ class Chat(BaseModel):
     model: str
     messages: list[Message]
     stream: bool = False
+    tools: list[dict] | None = None
+    tool_choice: str | dict | None = None
     rag_attachments: list[dict[str, str]] = []
 
 
@@ -100,44 +105,119 @@ def models():
     ]}
 
 
-def completion(data, content, *, stream, done):
+def completion(data, content, *, stream, done, calls=(), called=False):
     field = "delta" if stream else "message"
     message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = calls
+        if not content:
+            message["content"] = None
+    finish = "tool_calls" if calls or called else "stop"
     return {
         **data,
         "object": "chat.completion.chunk" if stream else "chat.completion",
-        "choices": [{"index": 0, field: message, "finish_reason": "stop" if done else None}],
+        "choices": [{"index": 0, field: message, "finish_reason": finish if done else None}],
     }
 
 
-async def events(response, data, request_log):
+def sse(data):
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def status(description, *, done=False):
+    event = {
+        "type": "status",
+        "data": {"action": "rag_progress", "description": description, "done": done},
+    }
+    return sse({"event": event})
+
+
+def initial_stage(query, attachments):
+    if query.startswith("### Task:"):
+        return None
+    if attachments:
+        return "Обрабатываю вложения…"
+    return "Анализирую запрос…" if chat_only(query) else "Проверяю документы…"
+
+
+def generation_stage(payload, request_log):
+    last_message = payload["messages"][-1]
+    if last_message.get("tool_name") == "fetch_url":
+        return "Анализирую страницу…"
+    if last_message.get("tool_name") == "search_web":
+        return "Анализирую результаты поиска…"
+    return "Анализирую документы…" if request_log.context_tokens else "Думаю…"
+
+
+async def send_to_ollama(client, payload):
+    upstream = client.build_request("POST", f"{generator.base_url}/api/chat", json=payload)
+    response = await client.send(upstream, stream=payload["stream"])
+    if response.is_error:
+        await response.aclose()
+        raise HTTPException(502, f"Ollama вернул HTTP {response.status_code}")
+    return response
+
+
+async def events(client, prepare, data, request_log, tools, *, initial_status):
     reason = "cancelled"
+    response = None
+    call_count = 0
+    writing = False
     try:
+        if initial_status:
+            yield status(initial_status)
+        payload = await prepare()
+        if initial_status:
+            yield status(generation_stage(payload, request_log))
+        response = await send_to_ollama(client, payload)
         async for line in response.aiter_lines():
             if not line:
                 continue
             item = json.loads(line)
             if "error" in item:
-                raise RuntimeError(item["error"])
-            chunk = completion(data, item["message"]["content"], stream=True, done=item["done"])
+                raise RuntimeError("Ошибка генерации Ollama")
+            message = item["message"]
+            calls = openai_calls(message.get("tool_calls", []), tools, stream=True, offset=call_count)
+            call_count += len(calls)
+            content = message.get("content", "")
+            if initial_status and calls:
+                for call in calls:
+                    name = call["function"]["name"]
+                    yield status("Ищу в интернете…" if name == "search_web" else "Читаю страницу…")
+            elif initial_status and content and not writing and not call_count:
+                writing = True
+                yield status("Пишу ответ…")
+            chunk = completion(data, content, stream=True, done=item["done"],
+                               calls=calls, called=bool(call_count))
             if item["done"]:
-                reason = item.get("done_reason") or "unknown"
+                reason = "tool_calls" if call_count else item.get("done_reason") or "unknown"
+                if initial_status and not call_count:
+                    yield status("Готово", done=True)
+                yield sse(chunk)
                 break
-            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            yield sse(chunk)
         else:
             raise RuntimeError("Ollama завершил поток без последнего сообщения")
-    except Exception:
+    except Exception as error:
         reason = "error"
-        raise
+        if isinstance(error, HTTPException):
+            detail = error.detail
+        elif isinstance(error, httpx.RequestError):
+            detail = "Ollama недоступен. Проверьте OLLAMA_BASE_URL."
+        else:
+            detail = "Не удалось получить ответ от Ollama"
+        if initial_status:
+            yield status("Не удалось завершить ответ", done=True)
+        yield sse({"error": {"message": detail}})
     finally:
         request_log.finish(reason)
-        await response.aclose()
-    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+        if response is not None:
+            await response.aclose()
     yield "data: [DONE]\n\n"
 
 
 async def confirmation_events(chunk):
-    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+    yield sse(chunk)
     yield "data: [DONE]\n\n"
 
 
@@ -160,10 +240,15 @@ async def get_context(state, user_id, attachments, query, history, request_log):
 async def chat(body: Chat, request: Request, user_id: UUID = Depends(verified_user)):
     if body.model != MODEL_ID:
         raise HTTPException(404, "Неизвестная модель")
+    tools = available_tools(body.tools or ())
+    web_history = [] if tools else None
     try:
-        query, history = text_messages(body.messages)
+        query, history = text_messages(body.messages, web_history=web_history)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    call_count = sum(len(msg.get("tool_calls", ())) for msg in web_history or ())
+    if body.tool_choice == "none" or call_count >= MAX_WEB_CALLS:
+        tools = {}
     state = request.app.state
     confirmation = request.state.memory_confirmation
     if not confirmation and body.rag_attachments:
@@ -185,22 +270,34 @@ async def chat(body: Chat, request: Request, user_id: UUID = Depends(verified_us
         if body.stream:
             return StreamingResponse(confirmation_events(answer), media_type="text/event-stream")
         return answer
-    try:
+
+    async def prepare():
         context, mode = await get_context(
             state, user_id, body.rag_attachments, query, history, request_log,
         )
-        payload = generator.payload(query, context, history=history, mode=mode)
+        payload = generator.payload(
+            query, context, history=history, mode=mode,
+            tools=tools.values(), web_history=web_history or (),
+        )
         payload["stream"] = body.stream
-        upstream = state.client.build_request("POST", f"{generator.base_url}/api/chat", json=payload)
         request_log.start_generation(mode)
-        response = await state.client.send(upstream, stream=body.stream)
-        if response.is_error:
-            await response.aclose()
-            raise HTTPException(502, f"Ollama вернул HTTP {response.status_code}")
-        if body.stream:
-            return StreamingResponse(events(response, data, request_log), media_type="text/event-stream")
+        return payload
+
+    if body.stream:
+        initial_status = initial_stage(query, body.rag_attachments)
+        return StreamingResponse(
+            events(state.client, prepare, data, request_log, tools, initial_status=initial_status),
+            media_type="text/event-stream",
+        )
+    try:
+        response = await send_to_ollama(state.client, await prepare())
         result = response.json()
-        answer = completion(data, result["message"]["content"], stream=False, done=True)
+        message = result["message"]
+        calls = openai_calls(message.get("tool_calls", []), tools, stream=False)
+        answer = completion(data, message.get("content", ""), stream=False, done=True, calls=calls)
+    except (ValueError, KeyError, TypeError) as error:
+        request_log.finish("error")
+        raise HTTPException(502, "Некорректный ответ Ollama") from error
     except httpx.RequestError as error:
         request_log.finish("error")
         raise HTTPException(502, "Ollama недоступен. Проверьте OLLAMA_BASE_URL.") from error
@@ -210,5 +307,5 @@ async def chat(body: Chat, request: Request, user_id: UUID = Depends(verified_us
     except Exception:
         request_log.finish("error")
         raise
-    request_log.finish(result.get("done_reason") or "unknown")
+    request_log.finish("tool_calls" if calls else result.get("done_reason") or "unknown")
     return answer

@@ -39,7 +39,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: openwebui
     volumes:
-      - ./rag-engine-v1.1/init-db.sql:/init-db.sql:ro
+      - ./infra/postgres/init-rag.sql:/init-db.sql:ro
     secrets: [rag_db]
     command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/init-db.sql"]
     depends_on:
@@ -49,7 +49,7 @@ services:
 
   rag:
     profiles: [rag]
-    build: ./rag-engine-v1.1
+    build: ./backend
     restart: unless-stopped
     environment:
       QDRANT_URL: http://qdrant:6333
@@ -58,6 +58,9 @@ services:
       RAG_DATA_DIR: /data
       RAG_ATTACHMENT_TTL_DAYS: ${RAG_ATTACHMENT_TTL_DAYS:-30}
       RAG_CLEANUP_INTERVAL_SECONDS: ${RAG_CLEANUP_INTERVAL_SECONDS:-3600}
+      RAG_TRACE: "${RAG_TRACE:-off}"
+      RAG_TRACE_USER_ID: "${RAG_TRACE_USER_ID:-}"
+      RAG_TRACE_FILENAMES: "${RAG_TRACE_FILENAMES:-0}"
       OMP_NUM_THREADS: "4"
       RAG_CORPUS: /corpus
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://localhost:11434}
@@ -75,7 +78,7 @@ services:
       - gpthub-network
 
   open-webui:
-    build: ./rag-engine-v1.1/openwebui
+    build: ./integrations/openwebui
     image: gpthub-open-webui:local
     container_name: open-webui
     restart: unless-stopped
@@ -132,7 +135,7 @@ services:
     container_name: prometheus
     restart: unless-stopped
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml 
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
       - ./monitoring/rules.yml:/etc/prometheus/rules.yml:ro
       - prometheus_data:/prometheus 
     command:

@@ -10,3 +10,16 @@ rag-engine-v1.0/storage/
 rag-engine-v1.1/.venv/
 rag-engine-v1.1/data/
 rag-engine-v1.1/corpus/
+.venv/
+*.py[cod]
+*.sqlite3*
+backend/data/
+backend/corpus/
+backend/benchmarks/data/
+backend/experiments/
+.pytest_cache/
+.DS_Store
+
+/storage/corpus/
+
+/backend/gpthub.zip

@@ -1,52 +1,41 @@
 # GPTHUB
 
-Самохостящаяся AI-платформа на базе [Open WebUI](https://github.com/open-webui/open-webui) с собственным пайплайном, базой данных и полноценным стеком мониторинга (Prometheus + Grafana + cAdvisor). Проект развёрнут на одном VPS и служит полигоном для практики DevOps: контейнеризация, мониторинг, нагрузочное тестирование.
-
-## Архитектура
-
-| Сервис | Назначение | Порт на хосте |
-|---|---|---|
-| Open WebUI | веб-интерфейс чата | 3000 |
-| Pipelines (`pipelines_logic/`) | собственная логика обработки запросов, интеграция с MWS API | 9099 |
-| PostgreSQL | база данных Open WebUI | только внутри сети Docker |
-| Prometheus | сбор метрик | только внутри сети Docker |
-| cAdvisor | метрики контейнеров | только внутри сети Docker |
-| Grafana | дашборды | 3001 |
-
-Конфигурация всех сервисов описана в `docker-compose.yml`, сбор метрик в `prometheus.yml`.
+Локальный LLM-хаб с Open WebUI, Ollama, поиском по документам и мониторингом.
+[Карта серверного кода](backend/README.md) · [Что исправить перед памятью](docs/before-memory.md)
 
 ## Структура репозитория
 
-```
-.
-├── docker-compose.yml     # описание стека
-├── prometheus.yml         # цели сбора метрик
-├── pipelines_logic/       # код пайплайнов
-├── k6/                    # сценарии нагрузочного тестирования
-├── .env.example           # шаблон переменных окружения (без значений)
-└── README.md
-```
+| Каталог | Назначение |
+|---|---|
+| [backend/gpthub](backend/gpthub/) | Python-приложение, чат, модели, RAG и журналирование |
+| [backend/tests](backend/tests/), [checks](backend/checks/), [benchmarks](backend/benchmarks/) | Автотесты, ручные проверки и измерения |
+| [integrations/openwebui](integrations/openwebui/) | Образ Open WebUI и адаптеры профиля, файлов и личности |
+| [infra/postgres](infra/postgres/) | Инициализация БД и прав доступа |
+| [monitoring](monitoring/) | Prometheus, Grafana, проверки доступности и сборщики метрик |
+| pipelines_logic/ | Прежний проект Pipelines, оставлен для совместимости |
 
-Данные (`postgres_data/`, тома Prometheus и Grafana) и файл `.env` в репозиторий не попадают, они перечислены в `.gitignore`.
+Оркестрация описана в [docker-compose.yml](docker-compose.yml). Внешние имена сервиса и модели сохранены. Open WebUI использует порт 3000, Grafana — 3001. Сервис чата доступен внутри Docker по адресу `http://rag:8000/v1/chat/completions`.
 
-## Быстрый старт
+## Разработка
+
+Из корня после активации Python-окружения с зависимостями проекта выполните
 
 ```bash
-git clone git@github.com:Dars1k23/GPTHUB.git
-cd GPTHUB
-cp .env.example .env        # заполните значения
-docker compose up -d
-docker compose ps           # все сервисы должны быть Up / healthy
+cd backend
+python -m unittest discover -s tests -t .
+python -m gpthub.cli --help
 ```
 
-После запуска:
-- Open WebUI: `http://<адрес-сервера>:3000`
-- Grafana: `http://<адрес-сервера>:3001`
+Для существующего развёртывания используйте его корневой `.env`, файлы `.secrets/rag_db` и `.secrets/rag_jwt`. Настройки и данные сервера не входят в Git. Проверка конфигурации из корня — `docker compose --profile rag config -q`. Для первого развёртывания требуется создать схему Open WebUI до запуска инициализатора RAG, который читает её таблицы.
 
 ### Переменные окружения
 
 | Переменная | Для чего |
 |---|---|
+| `RAG_QDRANT_KEY` | ключ подключения Qdrant и сервиса поиска |
+| `RAG_CORPUS` | путь к корпусу документов на хосте |
+| `RAG_AUTO_MEMORY_USERS` | аккаунты с автоматическим извлечением личных фактов |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | адрес Ollama из сети контейнера и имя модели |
 | `POSTGRES_PASSWORD` | пароль базы данных |
 | `WEBUI_SECRET_KEY` | секрет для подписи сессий Open WebUI (генерируйте `openssl rand -hex 32`) |
 | `OPENAI_API_KEY` | ключ OpenAI-совместимого API (OpenRouter) |
@@ -105,7 +94,7 @@ Soak-тест (постоянная нагрузка порядка 120 запр
 
 ## Безопасность
 
-- Секреты хранятся только в `.env` (в репозитории только `.env.example`).
+- Файлы `.env` и `.secrets/` не должны попадать в Git.
 - Порты 3000, 3001 и 9099 желательно не публиковать в интернет: привяжите их к адресу VPN-интерфейса или к `127.0.0.1` и ходите через Tailscale.
 - Ключи внешних API периодически перевыпускайте, пароли по умолчанию (`admin`, `0000`) замените на случайные значения.
 

@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!gpthub/
+!gpthub/**
+**/__pycache__/
+**/*.pyc

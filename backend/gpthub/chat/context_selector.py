@@ -11,6 +11,10 @@ from .lexical_features import (
     weighted_jaccard,
     weighted_novelty,
 )
+from gpthub.observability.context_trace import (
+    ContextTrace,
+    TraceStage,
+)
 
 
 ContextSource = Literal["rag", "history", "memory", "tools"]
@@ -334,6 +338,8 @@ class ContextSelector:
         budget,
         *,
         already_selected=None,
+        trace: ContextTrace | None = None,
+        stage: TraceStage = "initial",
     ):
         if type(budget) is not int or budget < 0:
             raise ValueError("Invalid selection budget")
@@ -353,7 +359,6 @@ class ContextSelector:
 
         selected = []
         remaining = budget
-
         candidates = list(enumerate(groups))
 
         previous = [
@@ -362,15 +367,40 @@ class ContextSelector:
 
         query_terms = {}
         candidate_terms = {}
-
         selected_terms = []
         covered_terms = {}
-
         seen_signatures = set()
 
-        # -------------------------------------------------
+        # ---------------------------------------------
+        # Trace helper
+        # ---------------------------------------------
+
+        def record(
+            group,
+            decision,
+            reason,
+            *,
+            novelty=None,
+            redundancy=None,
+            utility=None,
+        ):
+            if trace is None:
+                return
+
+            trace.record(
+                group=group,
+                stage=stage,
+                decision=decision,
+                reason=reason,
+                novelty=novelty,
+                redundancy=redundancy,
+                utility=utility,
+                remaining_tokens=remaining,
+            )
+
+        # ---------------------------------------------
         # Prepare lexical features
-        # -------------------------------------------------
+        # ---------------------------------------------
 
         if source == "rag":
             query_terms = self.term_extractor(query)
@@ -391,94 +421,141 @@ class ContextSelector:
 
                 seen_signatures.add(self.group_signature(group))
 
-        # -------------------------------------------------
+        # ---------------------------------------------
+        # Candidate evaluation
+        # ---------------------------------------------
+
+        def evaluate(index, group):
+
+            if source == "rag":
+                terms = candidate_terms[index]
+
+                novelty = weighted_novelty(
+                    query_terms,
+                    terms,
+                    covered_terms,
+                )
+
+                redundancy = self.redundancy(
+                    terms,
+                    selected_terms,
+                )
+
+                utility = self.rag_utility(
+                    relevance=group.relevance,
+                    novelty=novelty,
+                    token_count=group.token_count,
+                    redundancy=redundancy,
+                )
+
+                return utility, novelty, redundancy
+
+            if source == "history":
+                age = len(groups) - 1 - index
+
+                return (
+                    self.history_utility(group, age),
+                    None,
+                    None,
+                )
+
+            if source == "memory":
+                return (
+                    self.memory_utility(group),
+                    None,
+                    None,
+                )
+
+            return (
+                self.tool_utility(group),
+                None,
+                None,
+            )
+
+        # ---------------------------------------------
         # Greedy iterative selection
-        # -------------------------------------------------
+        # ---------------------------------------------
 
         while candidates:
             available = []
 
             for index, group in candidates:
-                if group.token_count > remaining:
-                    continue
-
                 if source == "rag":
                     signature = self.group_signature(group)
 
                     if signature in seen_signatures:
+                        record(
+                            group,
+                            "skipped",
+                            "exact_duplicate",
+                        )
                         continue
+
+                if group.token_count > remaining:
+                    record(
+                        group,
+                        "skipped",
+                        "insufficient_budget",
+                    )
+                    continue
 
                 available.append((index, group))
 
-            if not available:
+            # Budget only decreases within this call.
+            # Removed candidates cannot become eligible.
+
+            candidates = available
+
+            if not candidates:
                 break
-
-            # ---------------------------------------------
-            # Dynamic candidate scoring
-            # ---------------------------------------------
-
-            def score(candidate):
-                index, group = candidate
-
-                if source == "rag":
-                    terms = candidate_terms[index]
-
-                    novelty = weighted_novelty(
-                        query_terms,
-                        terms,
-                        covered_terms,
-                    )
-
-                    redundancy = self.redundancy(
-                        terms,
-                        selected_terms,
-                    )
-
-                    return self.rag_utility(
-                        relevance=group.relevance,
-                        novelty=novelty,
-                        token_count=group.token_count,
-                        redundancy=redundancy,
-                    )
-
-                if source == "history":
-                    age = len(groups) - 1 - index
-
-                    return self.history_utility(
-                        group,
-                        age,
-                    )
-
-                if source == "memory":
-                    return self.memory_utility(group)
-
-                return self.tool_utility(group)
-
-            # ---------------------------------------------
-            # Evaluate each available candidate once
-            # ---------------------------------------------
 
             scored_candidates = [
-                (score(candidate), candidate) for candidate in available
+                (
+                    evaluate(index, group),
+                    index,
+                    group,
+                )
+                for index, group in candidates
             ]
 
-            best_score, best_candidate = max(
+            best_metrics, best_index, best_group = max(
                 scored_candidates,
-                key=lambda entry: entry[0],
+                key=lambda entry: entry[0][0],
             )
 
-            best_index, best_group = best_candidate
+            best_score, best_novelty, best_redundancy = best_metrics
 
-            # ---------------------------------------------
-            # Reject non-positive RAG utility
-            # ---------------------------------------------
+            # -----------------------------------------
+            # Stop if no useful RAG candidates remain
+            # -----------------------------------------
 
             if source == "rag" and best_score <= self.config.min_utility:
+                for metrics, index, group in scored_candidates:
+                    utility, novelty, redundancy = metrics
+
+                    record(
+                        group,
+                        "skipped",
+                        "low_utility",
+                        novelty=novelty,
+                        redundancy=redundancy,
+                        utility=utility,
+                    )
+
                 break
 
-            # ---------------------------------------------
-            # Accept selected group
-            # ---------------------------------------------
+            # -----------------------------------------
+            # Record selection
+            # -----------------------------------------
+
+            record(
+                best_group,
+                "selected",
+                "highest_utility",
+                novelty=best_novelty,
+                redundancy=best_redundancy,
+                utility=best_score,
+            )
 
             selected.append(best_group)
 

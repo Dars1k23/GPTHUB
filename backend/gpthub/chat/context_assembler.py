@@ -15,12 +15,23 @@ from .context_selector import (
     group_items,
 )
 
+from gpthub.observability.context_trace import (
+    ContextTrace,
+)
+
+
+# =========================================================
+# Assembly result
+# =========================================================
+
 
 @dataclass(frozen=True)
 class AssembledContext:
     messages: list[dict]
+
     token_count: int
     token_budget: int
+
     allocation: dict[str, int]
 
     selected_ids: tuple[str, ...]
@@ -28,12 +39,14 @@ class AssembledContext:
 
     references: dict[str, str]
 
-    source_usage: dict[str, int] = field(default_factory=dict)
+    source_usage: dict[str, int] = field(
+        default_factory=dict,
+    )
 
     mandatory_tokens: int = 0
     initial_token_count: int = 0
-    redistribution_rounds: int = 0
 
+    redistribution_rounds: int = 0
     redistributed_ids: tuple[str, ...] = ()
 
     @property
@@ -49,6 +62,11 @@ class ContextOverflowError(ValueError):
     pass
 
 
+# =========================================================
+# Context assembler
+# =========================================================
+
+
 class ContextAssembler:
     def __init__(
         self,
@@ -62,7 +80,9 @@ class ContextAssembler:
         self.allocator = allocator or BudgetAllocator()
         self.selector = selector or ContextSelector()
 
-    # ---------- Rendering ----------
+    # -----------------------------------------------------
+    # Message rendering
+    # -----------------------------------------------------
 
     def _render(
         self,
@@ -108,7 +128,10 @@ class ContextAssembler:
                 memories.append(item.content)
 
             elif item.source == "tools":
-                name = item.metadata.get("name", "unknown")
+                name = item.metadata.get(
+                    "name",
+                    "unknown",
+                )
 
                 tools.append(f"Инструмент {name}:\n{item.content}")
 
@@ -140,7 +163,9 @@ class ContextAssembler:
 
         return messages, references
 
-    # ---------- Helpers ----------
+    # -----------------------------------------------------
+    # Helpers
+    # -----------------------------------------------------
 
     @staticmethod
     def _group_ids(group):
@@ -160,6 +185,26 @@ class ContextAssembler:
             usage[group.source] += group.token_count
 
         return usage
+
+    @staticmethod
+    def _record(
+        trace,
+        group,
+        stage,
+        decision,
+        reason,
+        remaining_tokens=None,
+    ):
+        if trace is None:
+            return
+
+        trace.record(
+            group=group,
+            stage=stage,
+            decision=decision,
+            reason=reason,
+            remaining_tokens=remaining_tokens,
+        )
 
     def _measure(
         self,
@@ -188,7 +233,9 @@ class ContextAssembler:
             token_count,
         )
 
-    # ---------- Initial overflow correction ----------
+    # -----------------------------------------------------
+    # Initial overflow correction
+    # -----------------------------------------------------
 
     def _trim(
         self,
@@ -198,6 +245,8 @@ class ContextAssembler:
         selected,
         optional_selected,
         allocation,
+        *,
+        trace=None,
     ):
         selected = list(selected)
         optional_selected = list(optional_selected)
@@ -210,7 +259,9 @@ class ContextAssembler:
                 selected,
             )
 
-            if result[3] <= self.config.input_budget:
+            remaining = self.config.input_budget - result[3]
+
+            if remaining >= 0:
                 return selected, optional_selected
 
             if not optional_selected:
@@ -233,10 +284,21 @@ class ContextAssembler:
                 key=load_ratio,
             )
 
+            self._record(
+                trace,
+                removed,
+                stage="trim",
+                decision="removed",
+                reason="template_overflow",
+                remaining_tokens=remaining,
+            )
+
             selected.remove(removed)
             optional_selected.remove(removed)
 
-    # ---------- Dynamic redistribution ----------
+    # -----------------------------------------------------
+    # Dynamic redistribution
+    # -----------------------------------------------------
 
     def _redistribute(
         self,
@@ -246,6 +308,8 @@ class ContextAssembler:
         optional,
         selected,
         allocation,
+        *,
+        trace=None,
     ):
         selected = list(selected)
 
@@ -302,6 +366,8 @@ class ContextAssembler:
                 ]
 
                 while candidates:
+                    # Ranking is speculative here.
+                    # Only the first candidate is tested.
                     ranked = self.selector.select(
                         query=query,
                         groups=candidates,
@@ -323,15 +389,35 @@ class ContextAssembler:
                         trial,
                     )
 
-                    if trial_result[3] <= self.config.input_budget:
+                    trial_remaining = self.config.input_budget - trial_result[3]
+
+                    if trial_remaining >= 0:
                         selected.append(candidate)
 
                         redistributed_ids.extend(item.id for item in candidate.items)
+
+                        self._record(
+                            trace,
+                            candidate,
+                            stage="redistribution",
+                            decision="selected",
+                            reason="redistributed",
+                            remaining_tokens=trial_remaining,
+                        )
 
                         rounds += 1
                         added = True
 
                         break
+
+                    self._record(
+                        trace,
+                        candidate,
+                        stage="redistribution",
+                        decision="skipped",
+                        reason="template_overflow",
+                        remaining_tokens=trial_remaining,
+                    )
 
                     candidates.remove(candidate)
 
@@ -347,13 +433,17 @@ class ContextAssembler:
             rounds,
         )
 
-    # ---------- Main pipeline ----------
+    # -----------------------------------------------------
+    # Main pipeline
+    # -----------------------------------------------------
 
     def assemble(
         self,
         system_prompt,
         query,
         items,
+        *,
+        trace: ContextTrace | None = None,
     ):
         if not query.strip():
             raise ValueError("Query cannot be empty")
@@ -367,118 +457,212 @@ class ContextAssembler:
 
         optional = [group for group in groups if not group.required]
 
-        mandatory_result = self._measure(
-            system_prompt,
-            query,
-            items,
-            required,
-        )
+        # -------------------------------------------------
+        # Stage 1: mandatory context
+        # -------------------------------------------------
 
-        mandatory_tokens = mandatory_result[3]
+        if trace is not None:
+            trace.start_stage("mandatory")
 
-        if not budget.consume(mandatory_tokens):
-            raise ContextOverflowError("Mandatory context exceeds token budget")
+        try:
+            mandatory_result = self._measure(
+                system_prompt,
+                query,
+                items,
+                required,
+            )
 
-        by_source = {
-            source: [group for group in optional if group.source == source]
-            for source in SOURCES
-        }
+            mandatory_tokens = mandatory_result[3]
 
-        demands = {
-            source: sum(group.token_count for group in source_groups)
-            for source, source_groups in by_source.items()
-        }
+            if not budget.consume(mandatory_tokens):
+                raise ContextOverflowError("Mandatory context exceeds token budget")
 
-        allocation = self.allocator.allocate(
-            budget.remaining_tokens,
-            demands,
-        )
+            for group in required:
+                self._record(
+                    trace,
+                    group,
+                    stage="initial",
+                    decision="selected",
+                    reason="required",
+                    remaining_tokens=budget.remaining_tokens,
+                )
+
+        finally:
+            if trace is not None:
+                trace.finish_stage("mandatory")
+
+        # -------------------------------------------------
+        # Stage 2: weighted allocation
+        # -------------------------------------------------
+
+        if trace is not None:
+            trace.start_stage("allocation")
+
+        try:
+            by_source = {
+                source: [group for group in optional if group.source == source]
+                for source in SOURCES
+            }
+
+            demands = {
+                source: sum(group.token_count for group in source_groups)
+                for source, source_groups in by_source.items()
+            }
+
+            allocation = self.allocator.allocate(
+                budget.remaining_tokens,
+                demands,
+            )
+
+        finally:
+            if trace is not None:
+                trace.finish_stage("allocation")
 
         selected = list(required)
         optional_selected = []
 
-        # Stage 1: weighted allocation
+        # -------------------------------------------------
+        # Stage 3: initial selection
+        # -------------------------------------------------
 
-        for source in SOURCES:
-            chosen = self.selector.select(
-                query=query,
-                groups=by_source[source],
-                budget=allocation[source],
-                already_selected=selected,
+        if trace is not None:
+            trace.start_stage("selection")
+
+        try:
+            for source in SOURCES:
+                chosen = self.selector.select(
+                    query=query,
+                    groups=by_source[source],
+                    budget=allocation[source],
+                    already_selected=selected,
+                    trace=trace,
+                    stage="initial",
+                )
+
+                selected.extend(chosen)
+                optional_selected.extend(chosen)
+
+        finally:
+            if trace is not None:
+                trace.finish_stage("selection")
+
+        # -------------------------------------------------
+        # Stage 4: actual token budget correction
+        # -------------------------------------------------
+
+        if trace is not None:
+            trace.start_stage("trim")
+
+        try:
+            selected, optional_selected = self._trim(
+                system_prompt,
+                query,
+                items,
+                selected,
+                optional_selected,
+                allocation,
+                trace=trace,
             )
 
-            selected.extend(chosen)
-            optional_selected.extend(chosen)
+            initial_result = self._measure(
+                system_prompt,
+                query,
+                items,
+                selected,
+            )
 
-        # Stage 2: correct token estimation errors
+            initial_token_count = initial_result[3]
 
-        selected, optional_selected = self._trim(
-            system_prompt,
-            query,
-            items,
-            selected,
-            optional_selected,
-            allocation,
-        )
+        finally:
+            if trace is not None:
+                trace.finish_stage("trim")
 
-        initial_result = self._measure(
-            system_prompt,
-            query,
-            items,
-            selected,
-        )
+        # -------------------------------------------------
+        # Stage 5: dynamic redistribution
+        # -------------------------------------------------
 
-        initial_token_count = initial_result[3]
+        if trace is not None:
+            trace.start_stage("redistribution")
 
-        # Stage 3: redistribute unused tokens
+        try:
+            (
+                selected,
+                redistributed_ids,
+                rounds,
+            ) = self._redistribute(
+                system_prompt,
+                query,
+                items,
+                optional,
+                selected,
+                allocation,
+                trace=trace,
+            )
 
-        (
-            selected,
-            redistributed_ids,
-            rounds,
-        ) = self._redistribute(
-            system_prompt,
-            query,
-            items,
-            optional,
-            selected,
-            allocation,
-        )
+        finally:
+            if trace is not None:
+                trace.finish_stage("redistribution")
 
-        # Stage 4: final validation
+        # -------------------------------------------------
+        # Stage 6: final validation
+        # -------------------------------------------------
 
-        (
-            final_items,
-            messages,
-            references,
-            total_tokens,
-        ) = self._measure(
-            system_prompt,
-            query,
-            items,
-            selected,
-        )
+        if trace is not None:
+            trace.start_stage("final")
 
-        if total_tokens > self.config.input_budget:
-            raise ContextOverflowError("Final context exceeds token budget")
+        try:
+            (
+                final_items,
+                messages,
+                references,
+                total_tokens,
+            ) = self._measure(
+                system_prompt,
+                query,
+                items,
+                selected,
+            )
 
-        selected_ids = tuple(item.id for item in final_items)
+            if total_tokens > self.config.input_budget:
+                raise ContextOverflowError("Final context exceeds token budget")
 
-        selected_set = set(selected_ids)
+            selected_ids = tuple(item.id for item in final_items)
 
-        excluded_ids = tuple(item.id for item in items if item.id not in selected_set)
+            selected_set = set(selected_ids)
 
-        return AssembledContext(
-            messages=messages,
-            token_count=total_tokens,
-            token_budget=self.config.input_budget,
-            allocation=allocation,
-            selected_ids=selected_ids,
-            excluded_ids=excluded_ids,
-            references=references,
-            source_usage=self._source_usage(selected),
-            mandatory_tokens=mandatory_tokens,
-            initial_token_count=initial_token_count,
-            redistribution_rounds=rounds,
-            redistributed_ids=redistributed_ids,
-        )
+            excluded_ids = tuple(
+                item.id for item in items if item.id not in selected_set
+            )
+
+            remaining = self.config.input_budget - total_tokens
+
+            for group in groups:
+                included = self._group_ids(group).issubset(selected_set)
+
+                self._record(
+                    trace,
+                    group,
+                    stage="final",
+                    decision=("included" if included else "excluded"),
+                    reason=("final_selection" if included else "not_selected"),
+                    remaining_tokens=remaining,
+                )
+
+            return AssembledContext(
+                messages=messages,
+                token_count=total_tokens,
+                token_budget=self.config.input_budget,
+                allocation=allocation,
+                selected_ids=selected_ids,
+                excluded_ids=excluded_ids,
+                references=references,
+                source_usage=self._source_usage(selected),
+                mandatory_tokens=mandatory_tokens,
+                initial_token_count=initial_token_count,
+                redistribution_rounds=rounds,
+                redistributed_ids=redistributed_ids,
+            )
+
+        finally:
+            if trace is not None:
+                trace.finish_stage("final")

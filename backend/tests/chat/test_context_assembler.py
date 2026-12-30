@@ -282,19 +282,33 @@ class ContextSelectorTests(unittest.TestCase):
         self.assertEqual(ids, ["A", "C"])
 
     def test_large_fragment_skipped(self):
+        selector = ContextSelector()
+
         items = [
-            ContextItem("A", "rag", "large", 500),
-            ContextItem("B", "rag", "small", 100),
+            ContextItem(
+                id="large",
+                source="rag",
+                content="gradient descent optimization",
+                token_count=1000,
+                relevance=0.95,
+            ),
+            ContextItem(
+                id="small",
+                source="rag",
+                content="gradient descent",
+                token_count=100,
+                relevance=0.85,
+            ),
         ]
 
-        result = self.selector.select(
-            "query",
-            group_items(items),
-            150,
+        result = selector.select(
+            query="gradient descent",
+            groups=group_items(items),
+            budget=200,
         )
 
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0].items[0].id, "B")
+        self.assertEqual(result[0].items[0].id, "small")
 
     def test_history_recency(self):
         items = [

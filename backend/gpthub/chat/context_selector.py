@@ -1,182 +1,227 @@
-"""Оценка полезности и отбор элементов контекста."""
-
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
-from math import isfinite, sqrt
+from math import isfinite
 from typing import Literal
 import re
 
+from .lexical_features import (
+    LexicalFeatureExtractor,
+    merge_features,
+    weighted_jaccard,
+    weighted_novelty,
+)
 
-ContextSource = Literal[
-    "rag",
-    "history",
-    "memory",
-    "tools",
-]
+
+ContextSource = Literal["rag", "history", "memory", "tools"]
 
 SOURCES = ("rag", "history", "memory", "tools")
 
-TermExtractor = Callable[
-    [str],
-    Mapping[Hashable, float],
-]
+TermExtractor = Callable[[str], Mapping[Hashable, float]]
+
+
+# =========================================================
+# Context models
+# =========================================================
 
 
 @dataclass(frozen=True)
 class ContextItem:
-    """Единица информации для контекстного окна."""
-
     id: str
     source: ContextSource
     content: str
     token_count: int
 
-    # Оценка соответствия текущему запросу
     relevance: float = 0.0
-
-    # Внутренняя значимость информации
     importance: float = 0.0
 
-    # Обязательность включения
     required: bool = False
-
-    # Связанные элементы отбираются целиком
     group_id: str | None = None
 
-    # Дополнительная информация
     metadata: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.id:
-            raise ValueError("ID элемента не может быть пустым")
+            raise ValueError("Context item ID cannot be empty")
 
         if self.source not in SOURCES:
-            raise ValueError("Неизвестный источник контекста")
+            raise ValueError(f"Unknown source: {self.source}")
 
         if not isinstance(self.content, str):
-            raise TypeError("Содержимое должно быть строкой")
+            raise TypeError("Content must be a string")
 
         if type(self.token_count) is not int or self.token_count < 0:
-            raise ValueError("Некорректное количество токенов")
+            raise ValueError("Token count must be a non-negative integer")
 
         if not 0 <= self.relevance <= 1:
-            raise ValueError("Relevance должна быть от 0 до 1")
+            raise ValueError("Relevance must be between 0 and 1")
 
         if not 0 <= self.importance <= 1:
-            raise ValueError("Importance должна быть от 0 до 1")
+            raise ValueError("Importance must be between 0 and 1")
 
-        if self.group_id == "":
-            raise ValueError("group_id не может быть пустым")
+        if self.group_id is not None and not self.group_id:
+            raise ValueError("Group ID cannot be empty")
+
+
+# =========================================================
+# Configuration
+# =========================================================
 
 
 @dataclass(frozen=True)
 class SelectorConfig:
-    """Настройки алгоритмов оценки полезности."""
-
-    # Веса релевантности и новизны RAG
     relevance_weight: float = 0.65
     novelty_weight: float = 0.35
+    redundancy_weight: float = 0.70
 
-    # Минимальная стоимость фрагмента при вычислении полезности
     min_token_cost: int = 64
+    cost_exponent: float = 0.5
 
-    # Через сколько ходов влияние давности уменьшается вдвое
+    min_utility: float = 0.0
     history_half_life: float = 5.0
 
     def __post_init__(self):
-        if not 0 <= self.relevance_weight <= 1:
-            raise ValueError("Некорректный вес релевантности")
+        weights = (
+            self.relevance_weight,
+            self.novelty_weight,
+            self.redundancy_weight,
+        )
 
-        if not 0 <= self.novelty_weight <= 1:
-            raise ValueError("Некорректный вес новизны")
+        if any(not isfinite(weight) or not 0 <= weight <= 1 for weight in weights):
+            raise ValueError("Weights must be between 0 and 1")
 
         if abs(self.relevance_weight + self.novelty_weight - 1) > 1e-9:
-            raise ValueError("Сумма весов должна быть равна 1")
+            raise ValueError("Relevance and novelty weights must sum to 1")
 
         if type(self.min_token_cost) is not int or self.min_token_cost <= 0:
-            raise ValueError("Минимальная стоимость должна быть положительной")
+            raise ValueError("Minimum token cost must be positive")
+
+        if not isfinite(self.cost_exponent) or self.cost_exponent < 0:
+            raise ValueError("Invalid cost exponent")
+
+        if not isfinite(self.min_utility) or self.min_utility < 0:
+            raise ValueError("Invalid minimum utility")
 
         if not isfinite(self.history_half_life) or self.history_half_life <= 0:
-            raise ValueError("Некорректный период полураспада")
+            raise ValueError("Invalid history half-life")
+
+
+# =========================================================
+# Atomic context groups
+# =========================================================
 
 
 @dataclass(frozen=True)
 class ContextGroup:
-    """Неделимая группа связанных элементов контекста."""
-
     items: tuple[ContextItem, ...]
 
+    def __post_init__(self):
+        if not self.items:
+            raise ValueError("Context group cannot be empty")
+
+        if len({item.source for item in self.items}) != 1:
+            raise ValueError("Mixed sources in context group")
+
     @property
-    def source(self) -> ContextSource:
+    def source(self):
         return self.items[0].source
 
     @property
-    def token_count(self) -> int:
+    def token_count(self):
         return sum(item.token_count for item in self.items)
 
     @property
-    def required(self) -> bool:
+    def required(self):
         return any(item.required for item in self.items)
 
     @property
-    def relevance(self) -> float:
+    def relevance(self):
         return max(item.relevance for item in self.items)
 
     @property
-    def importance(self) -> float:
+    def importance(self):
         return max(item.importance for item in self.items)
 
 
-def group_items(
-    items: list[ContextItem],
-) -> list[ContextGroup]:
-    """Объединяем связанные элементы, сохраняя исходный порядок."""
-
+def group_items(items):
     groups = defaultdict(list)
     seen_ids = set()
 
     for item in items:
         if item.id in seen_ids:
-            raise ValueError(f"Повторяющийся ID: {item.id}")
+            raise ValueError(f"Duplicate context ID: {item.id}")
 
         seen_ids.add(item.id)
 
         if item.group_id is not None:
-            key = (item.source, "group", item.group_id)
+            key = (
+                item.source,
+                "group",
+                item.group_id,
+            )
         else:
-            key = (item.source, "item", item.id)
+            key = (
+                item.source,
+                "item",
+                item.id,
+            )
 
         groups[key].append(item)
 
     return [ContextGroup(tuple(group)) for group in groups.values()]
 
 
-def simple_terms(text: str) -> dict[str, float]:
-    """Базовое выделение терминов для автономной работы."""
+# =========================================================
+# Baseline feature extractor
+# =========================================================
 
-    return {term: 1.0 for term in re.findall(r"\w+", text.casefold())}
+
+def simple_terms(text: str):
+    return {
+        term: 1.0
+        for term in re.findall(
+            r"\w+",
+            text.casefold(),
+        )
+    }
+
+
+# =========================================================
+# Context selector
+# =========================================================
 
 
 class ContextSelector:
-    """Отбор информации с учётом её полезности и стоимости."""
-
     def __init__(
         self,
         config: SelectorConfig | None = None,
-        term_extractor: TermExtractor = simple_terms,
+        term_extractor: TermExtractor | None = None,
     ):
         self.config = config or SelectorConfig()
-        self.term_extractor = term_extractor
+
+        self.term_extractor = (
+            term_extractor if term_extractor is not None else LexicalFeatureExtractor()
+        )
+
+    # -----------------------------------------------------
+    # Baseline similarity
+    # -----------------------------------------------------
+
+    @staticmethod
+    def jaccard(first: set, second: set) -> float:
+        union = first | second
+
+        if not union:
+            return 0.0
+
+        return len(first & second) / len(union)
 
     def novelty(
         self,
-        query_terms: Mapping[Hashable, float],
-        candidate_terms: set,
-        covered_terms: set,
-    ) -> float:
-        """Доля ещё не покрытых терминов запроса."""
-
+        query_terms,
+        candidate_terms,
+        covered_terms,
+    ):
         total_weight = sum(query_terms.values())
 
         if total_weight <= 0:
@@ -186,80 +231,114 @@ class ContextSelector:
 
         return sum(query_terms[term] for term in new_terms) / total_weight
 
-    def rag_utility(
-        self,
-        relevance: float,
-        novelty: float,
-        token_count: int,
-    ) -> float:
-        """Предельная полезность документального фрагмента."""
+    # -----------------------------------------------------
+    # Weighted similarity
+    # -----------------------------------------------------
 
-        value = (
-            self.config.relevance_weight * relevance
-            + self.config.novelty_weight * novelty
+    def redundancy(
+        self,
+        candidate_terms,
+        selected_terms,
+    ):
+        return max(
+            (
+                weighted_jaccard(
+                    candidate_terms,
+                    terms,
+                )
+                for terms in selected_terms
+            ),
+            default=0.0,
         )
 
-        cost = sqrt(max(self.config.min_token_cost, token_count))
+    # -----------------------------------------------------
+    # RAG utility
+    # -----------------------------------------------------
 
-        return value / cost
-
-    def history_utility(
+    def rag_utility(
         self,
-        group: ContextGroup,
-        age: int,
-    ) -> float:
-        """Полезность предыдущего хода диалога."""
+        relevance,
+        novelty,
+        token_count,
+        redundancy=0.0,
+    ):
+        config = self.config
 
+        numerator = (
+            config.relevance_weight * relevance
+            + config.novelty_weight * novelty
+            - config.redundancy_weight * redundancy
+        )
+
+        denominator = (
+            max(
+                config.min_token_cost,
+                token_count,
+            )
+            ** config.cost_exponent
+        )
+
+        return numerator / denominator
+
+    # -----------------------------------------------------
+    # History utility
+    # -----------------------------------------------------
+
+    def history_utility(self, group, age):
         recency = 2 ** (-age / self.config.history_half_life)
 
         return 0.5 * group.relevance + 0.3 * recency + 0.2 * group.importance
 
-    def memory_utility(
-        self,
-        group: ContextGroup,
-    ) -> float:
-        """Полезность воспоминания."""
+    # -----------------------------------------------------
+    # Memory utility
+    # -----------------------------------------------------
 
-        freshness = max(item.metadata.get("freshness", 1.0) for item in group.items)
+    def memory_utility(self, group):
+        freshness_values = [item.metadata.get("freshness", 1.0) for item in group.items]
 
-        if not 0 <= freshness <= 1:
-            raise ValueError("Freshness должна быть от 0 до 1")
+        if any(not 0 <= value <= 1 for value in freshness_values):
+            raise ValueError("Invalid memory freshness")
+
+        freshness = max(freshness_values)
 
         return 0.5 * group.relevance + 0.3 * group.importance + 0.2 * freshness
 
-    def tool_utility(
-        self,
-        group: ContextGroup,
-    ) -> float:
-        """Приоритет необязательных результатов инструментов."""
+    # -----------------------------------------------------
+    # Tool utility
+    # -----------------------------------------------------
 
+    def tool_utility(self, group):
         return 0.7 * group.relevance + 0.3 * group.importance
 
-    def group_terms(
-        self,
-        group: ContextGroup,
-    ) -> set:
-        """Извлекаем термины всех элементов группы."""
+    # -----------------------------------------------------
+    # Group representation
+    # -----------------------------------------------------
 
-        terms = set()
+    def group_terms(self, group):
+        return merge_features(
+            *(self.term_extractor(item.content) for item in group.items)
+        )
 
-        for item in group.items:
-            terms.update(self.term_extractor(item.content))
+    @staticmethod
+    def group_signature(group):
+        return tuple(item.content for item in group.items)
 
-        return terms
+    # -----------------------------------------------------
+    # Main selection algorithm
+    # -----------------------------------------------------
 
     def select(
         self,
-        query: str,
-        groups: list[ContextGroup],
-        budget: int,
+        query,
+        groups,
+        budget,
         *,
-        already_selected: list[ContextGroup] | None = None,
-    ) -> list[ContextGroup]:
-        """Выбираем дополнительные группы одного источника."""
-
+        already_selected=None,
+    ):
         if type(budget) is not int or budget < 0:
-            raise ValueError("Некорректный бюджет")
+            raise ValueError("Invalid selection budget")
+
+        groups = list(groups)
 
         if not groups:
             return []
@@ -267,63 +346,103 @@ class ContextSelector:
         source = groups[0].source
 
         if any(group.source != source for group in groups):
-            raise ValueError("Нельзя смешивать разные источники")
+            raise ValueError("Mixed context sources")
 
         if any(group.required for group in groups):
-            raise ValueError("Обязательные группы должны быть учтены заранее")
+            raise ValueError("Required groups must be selected separately")
 
         selected = []
         remaining = budget
+
         candidates = list(enumerate(groups))
 
         previous = [
             group for group in (already_selected or []) if group.source == source
         ]
 
-        # Для RAG заранее вычисляем термины каждого фрагмента
         query_terms = {}
-        terms = {}
-        covered = set()
+        candidate_terms = {}
+
+        selected_terms = []
+        covered_terms = {}
+
+        seen_signatures = set()
+
+        # -------------------------------------------------
+        # Prepare lexical features
+        # -------------------------------------------------
 
         if source == "rag":
             query_terms = self.term_extractor(query)
 
-            terms = {i: self.group_terms(group) for i, group in candidates}
+            candidate_terms = {
+                index: self.group_terms(group) for index, group in candidates
+            }
 
             for group in previous:
-                covered.update(self.group_terms(group))
+                terms = self.group_terms(group)
+
+                selected_terms.append(terms)
+
+                covered_terms = merge_features(
+                    covered_terms,
+                    terms,
+                )
+
+                seen_signatures.add(self.group_signature(group))
+
+        # -------------------------------------------------
+        # Greedy iterative selection
+        # -------------------------------------------------
 
         while candidates:
-            # Оставляем только помещающиеся группы
-            available = [
-                (i, group) for i, group in candidates if group.token_count <= remaining
-            ]
+            available = []
+
+            for index, group in candidates:
+                if group.token_count > remaining:
+                    continue
+
+                if source == "rag":
+                    signature = self.group_signature(group)
+
+                    if signature in seen_signatures:
+                        continue
+
+                available.append((index, group))
 
             if not available:
                 break
 
+            # ---------------------------------------------
+            # Dynamic candidate scoring
+            # ---------------------------------------------
+
             def score(candidate):
-                i, group = candidate
+                index, group = candidate
 
                 if source == "rag":
-                    # Первый фрагмент сохраняет исходный ранг
-                    if not selected and not previous:
-                        return -i
+                    terms = candidate_terms[index]
 
-                    novelty = self.novelty(
+                    novelty = weighted_novelty(
                         query_terms,
-                        terms[i],
-                        covered,
+                        terms,
+                        covered_terms,
+                    )
+
+                    redundancy = self.redundancy(
+                        terms,
+                        selected_terms,
                     )
 
                     return self.rag_utility(
-                        group.relevance,
-                        novelty,
-                        group.token_count,
+                        relevance=group.relevance,
+                        novelty=novelty,
+                        token_count=group.token_count,
+                        redundancy=redundancy,
                     )
 
                 if source == "history":
-                    age = len(groups) - 1 - i
+                    age = len(groups) - 1 - index
 
                     return self.history_utility(
                         group,
@@ -335,17 +454,50 @@ class ContextSelector:
 
                 return self.tool_utility(group)
 
-            best_index, best_group = max(
-                available,
-                key=score,
+            # ---------------------------------------------
+            # Evaluate each available candidate once
+            # ---------------------------------------------
+
+            scored_candidates = [
+                (score(candidate), candidate) for candidate in available
+            ]
+
+            best_score, best_candidate = max(
+                scored_candidates,
+                key=lambda entry: entry[0],
             )
 
+            best_index, best_group = best_candidate
+
+            # ---------------------------------------------
+            # Reject non-positive RAG utility
+            # ---------------------------------------------
+
+            if source == "rag" and best_score <= self.config.min_utility:
+                break
+
+            # ---------------------------------------------
+            # Accept selected group
+            # ---------------------------------------------
+
             selected.append(best_group)
+
             remaining -= best_group.token_count
 
             if source == "rag":
-                covered.update(terms[best_index])
+                terms = candidate_terms[best_index]
 
-            candidates = [(i, group) for i, group in candidates if i != best_index]
+                selected_terms.append(terms)
+
+                covered_terms = merge_features(
+                    covered_terms,
+                    terms,
+                )
+
+                seen_signatures.add(self.group_signature(best_group))
+
+            candidates = [
+                (index, group) for index, group in candidates if index != best_index
+            ]
 
         return selected

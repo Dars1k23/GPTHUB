@@ -1,6 +1,4 @@
-"""Сборка контекста перед генерацией ответа LLM."""
-
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .token_budget import (
     TokenBudgetConfig,
@@ -20,44 +18,38 @@ from .context_selector import (
 
 @dataclass(frozen=True)
 class AssembledContext:
-    """Результат сборки контекстного окна."""
-
     messages: list[dict]
-
-    # Фактический размер сформированного диалога
     token_count: int
-
-    # Максимальный входной бюджет
     token_budget: int
-
-    # Предварительное распределение свободного бюджета
     allocation: dict[str, int]
 
-    # Идентификаторы выбранных элементов
     selected_ids: tuple[str, ...]
-
-    # Идентификаторы исключённых элементов
     excluded_ids: tuple[str, ...]
 
-    # Соответствие меток источников исходным элементам
     references: dict[str, str]
 
+    source_usage: dict[str, int] = field(default_factory=dict)
+
+    mandatory_tokens: int = 0
+    initial_token_count: int = 0
+    redistribution_rounds: int = 0
+
+    redistributed_ids: tuple[str, ...] = ()
+
     @property
-    def remaining_tokens(self) -> int:
+    def remaining_tokens(self):
         return self.token_budget - self.token_count
 
     @property
-    def utilization(self) -> float:
+    def utilization(self):
         return self.token_count / self.token_budget
 
 
 class ContextOverflowError(ValueError):
-    """Обязательная информация превышает контекстное окно."""
+    pass
 
 
 class ContextAssembler:
-    """Управляет распределением и сборкой контекста LLM."""
-
     def __init__(
         self,
         counter: TokenCounter,
@@ -70,14 +62,14 @@ class ContextAssembler:
         self.allocator = allocator or BudgetAllocator()
         self.selector = selector or ContextSelector()
 
+    # ---------- Rendering ----------
+
     def _render(
         self,
-        system_prompt: str,
-        query: str,
-        items: list[ContextItem],
-    ) -> tuple[list[dict], dict[str, str]]:
-        """Формируем сообщения в формате текстового чата."""
-
+        system_prompt,
+        query,
+        items,
+    ):
         messages = [
             {
                 "role": "system",
@@ -88,6 +80,7 @@ class ContextAssembler:
         documents = []
         memories = []
         tools = []
+
         references = {}
 
         for item in items:
@@ -95,7 +88,7 @@ class ContextAssembler:
                 role = item.metadata.get("role")
 
                 if role not in ("user", "assistant"):
-                    raise ValueError("Некорректная роль сообщения истории")
+                    raise ValueError(f"Invalid history role: {role}")
 
                 messages.append(
                     {
@@ -115,10 +108,7 @@ class ContextAssembler:
                 memories.append(item.content)
 
             elif item.source == "tools":
-                name = item.metadata.get(
-                    "name",
-                    "unknown",
-                )
+                name = item.metadata.get("name", "unknown")
 
                 tools.append(f"Инструмент {name}:\n{item.content}")
 
@@ -135,7 +125,9 @@ class ContextAssembler:
 
         if blocks:
             blocks.append(f"Вопрос пользователя:\n{query}")
+
             prompt = "\n\n".join(blocks)
+
         else:
             prompt = query
 
@@ -148,64 +140,255 @@ class ContextAssembler:
 
         return messages, references
 
+    # ---------- Helpers ----------
+
+    @staticmethod
+    def _group_ids(group):
+        return {item.id for item in group.items}
+
+    @staticmethod
+    def _selected_items(items, groups):
+        selected_ids = {item.id for group in groups for item in group.items}
+
+        return [item for item in items if item.id in selected_ids]
+
+    @staticmethod
+    def _source_usage(groups):
+        usage = {source: 0 for source in SOURCES}
+
+        for group in groups:
+            usage[group.source] += group.token_count
+
+        return usage
+
+    def _measure(
+        self,
+        system_prompt,
+        query,
+        items,
+        groups,
+    ):
+        selected_items = self._selected_items(
+            items,
+            groups,
+        )
+
+        messages, references = self._render(
+            system_prompt,
+            query,
+            selected_items,
+        )
+
+        token_count = self.counter.count_messages(messages)
+
+        return (
+            selected_items,
+            messages,
+            references,
+            token_count,
+        )
+
+    # ---------- Initial overflow correction ----------
+
+    def _trim(
+        self,
+        system_prompt,
+        query,
+        items,
+        selected,
+        optional_selected,
+        allocation,
+    ):
+        selected = list(selected)
+        optional_selected = list(optional_selected)
+
+        while True:
+            result = self._measure(
+                system_prompt,
+                query,
+                items,
+                selected,
+            )
+
+            if result[3] <= self.config.input_budget:
+                return selected, optional_selected
+
+            if not optional_selected:
+                raise ContextOverflowError("Mandatory context exceeds token budget")
+
+            last_by_source = {}
+
+            for group in optional_selected:
+                last_by_source[group.source] = group
+
+            usage = self._source_usage(optional_selected)
+
+            def load_ratio(group):
+                source = group.source
+
+                return usage[source] / max(1, allocation[source])
+
+            removed = max(
+                last_by_source.values(),
+                key=load_ratio,
+            )
+
+            selected.remove(removed)
+            optional_selected.remove(removed)
+
+    # ---------- Dynamic redistribution ----------
+
+    def _redistribute(
+        self,
+        system_prompt,
+        query,
+        items,
+        optional,
+        selected,
+        allocation,
+    ):
+        selected = list(selected)
+
+        redistributed_ids = []
+        rounds = 0
+
+        while True:
+            current = self._measure(
+                system_prompt,
+                query,
+                items,
+                selected,
+            )
+
+            remaining = self.config.input_budget - current[3]
+
+            if remaining <= 0:
+                break
+
+            selected_ids = {item.id for group in selected for item in group.items}
+
+            remaining_groups = [
+                group
+                for group in optional
+                if self._group_ids(group).isdisjoint(selected_ids)
+            ]
+
+            if not remaining_groups:
+                break
+
+            optional_selected = [group for group in selected if not group.required]
+
+            usage = self._source_usage(optional_selected)
+
+            def source_priority(source):
+                weight = self.allocator.weights[source]
+
+                return usage[source] / weight
+
+            ordered_sources = sorted(
+                (
+                    source
+                    for source in SOURCES
+                    if any(group.source == source for group in remaining_groups)
+                ),
+                key=source_priority,
+            )
+
+            added = False
+
+            for source in ordered_sources:
+                candidates = [
+                    group for group in remaining_groups if group.source == source
+                ]
+
+                while candidates:
+                    ranked = self.selector.select(
+                        query=query,
+                        groups=candidates,
+                        budget=remaining,
+                        already_selected=selected,
+                    )
+
+                    if not ranked:
+                        break
+
+                    candidate = ranked[0]
+
+                    trial = selected + [candidate]
+
+                    trial_result = self._measure(
+                        system_prompt,
+                        query,
+                        items,
+                        trial,
+                    )
+
+                    if trial_result[3] <= self.config.input_budget:
+                        selected.append(candidate)
+
+                        redistributed_ids.extend(item.id for item in candidate.items)
+
+                        rounds += 1
+                        added = True
+
+                        break
+
+                    candidates.remove(candidate)
+
+                if added:
+                    break
+
+            if not added:
+                break
+
+        return (
+            selected,
+            tuple(redistributed_ids),
+            rounds,
+        )
+
+    # ---------- Main pipeline ----------
+
     def assemble(
         self,
-        system_prompt: str,
-        query: str,
-        items: list[ContextItem],
-    ) -> AssembledContext:
-        """Собираем контекст в пределах доступного бюджета."""
-
+        system_prompt,
+        query,
+        items,
+    ):
         if not query.strip():
-            raise ValueError("Пустой запрос пользователя")
+            raise ValueError("Query cannot be empty")
+
+        items = list(items)
 
         budget = TokenBudget(self.config)
-
         groups = group_items(items)
 
-        # 1. Отделяем обязательные группы
         required = [group for group in groups if group.required]
 
         optional = [group for group in groups if not group.required]
 
-        def selected_items(selected_groups):
-            """Восстанавливаем исходный порядок элементов."""
-
-            ids = {item.id for group in selected_groups for item in group.items}
-
-            return [item for item in items if item.id in ids]
-
-        # 2. Измеряем обязательный контекст вместе с шаблоном
-        mandatory_items = selected_items(required)
-
-        mandatory_messages, _ = self._render(
+        mandatory_result = self._measure(
             system_prompt,
             query,
-            mandatory_items,
+            items,
+            required,
         )
 
-        mandatory_tokens = self.counter.count_messages(mandatory_messages)
+        mandatory_tokens = mandatory_result[3]
 
         if not budget.consume(mandatory_tokens):
-            raise ContextOverflowError(
-                f"Обязательный контекст занимает "
-                f"{mandatory_tokens} токенов при лимите "
-                f"{self.config.input_budget}"
-            )
+            raise ContextOverflowError("Mandatory context exceeds token budget")
 
-        # 3. Группируем кандидатов по источникам
         by_source = {
             source: [group for group in optional if group.source == source]
             for source in SOURCES
         }
 
-        # 4. Определяем потребности каждого источника
         demands = {
             source: sum(group.token_count for group in source_groups)
             for source, source_groups in by_source.items()
         }
 
-        # 5. Распределяем доступное пространство
         allocation = self.allocator.allocate(
             budget.remaining_tokens,
             demands,
@@ -214,7 +397,8 @@ class ContextAssembler:
         selected = list(required)
         optional_selected = []
 
-        # 6. Отбираем информацию внутри каждого источника
+        # Stage 1: weighted allocation
+
         for source in SOURCES:
             chosen = self.selector.select(
                 query=query,
@@ -226,55 +410,58 @@ class ContextAssembler:
             selected.extend(chosen)
             optional_selected.extend(chosen)
 
-        # 7. Проверяем размер полного диалога
-        while True:
-            final_items = selected_items(selected)
+        # Stage 2: correct token estimation errors
 
-            messages, references = self._render(
-                system_prompt,
-                query,
-                final_items,
-            )
+        selected, optional_selected = self._trim(
+            system_prompt,
+            query,
+            items,
+            selected,
+            optional_selected,
+            allocation,
+        )
 
-            total_tokens = self.counter.count_messages(messages)
+        initial_result = self._measure(
+            system_prompt,
+            query,
+            items,
+            selected,
+        )
 
-            if total_tokens <= self.config.input_budget:
-                break
+        initial_token_count = initial_result[3]
 
-            # Обязательные группы удалять запрещено
-            if not optional_selected:
-                raise ContextOverflowError(
-                    "Не удалось разместить обязательный контекст"
-                )
+        # Stage 3: redistribute unused tokens
 
-            # Удаляем наиболее низкоприоритетную
-            # необязательную группу внутри каждого источника
-            last_by_source = {}
+        (
+            selected,
+            redistributed_ids,
+            rounds,
+        ) = self._redistribute(
+            system_prompt,
+            query,
+            items,
+            optional,
+            selected,
+            allocation,
+        )
 
-            for group in optional_selected:
-                last_by_source[group.source] = group
+        # Stage 4: final validation
 
-            # При конфликте источников сокращаем тот,
-            # который сильнее использовал свою долю
-            def load_ratio(group: ContextGroup):
-                used = sum(
-                    g.token_count for g in optional_selected if g.source == group.source
-                )
+        (
+            final_items,
+            messages,
+            references,
+            total_tokens,
+        ) = self._measure(
+            system_prompt,
+            query,
+            items,
+            selected,
+        )
 
-                return used / max(
-                    1,
-                    allocation[group.source],
-                )
+        if total_tokens > self.config.input_budget:
+            raise ContextOverflowError("Final context exceeds token budget")
 
-            removed = max(
-                last_by_source.values(),
-                key=load_ratio,
-            )
-
-            selected.remove(removed)
-            optional_selected.remove(removed)
-
-        # 8. Сохраняем информацию об отборе
         selected_ids = tuple(item.id for item in final_items)
 
         selected_set = set(selected_ids)
@@ -289,4 +476,9 @@ class ContextAssembler:
             selected_ids=selected_ids,
             excluded_ids=excluded_ids,
             references=references,
+            source_usage=self._source_usage(selected),
+            mandatory_tokens=mandatory_tokens,
+            initial_token_count=initial_token_count,
+            redistribution_rounds=rounds,
+            redistributed_ids=redistributed_ids,
         )

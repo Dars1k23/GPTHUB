@@ -17,6 +17,7 @@ async def run_turn(*, stream=False, status=200, other_user=False, score=None):
     """Временные SQLite и Qdrant. Эмбеддинги и HTTP-ответ Ollama имитируем."""
     uid = uuid4()
     config = {
+        "CONTEXT_TRACE": "summary",
         "RAG_TRACE": "candidates", "RAG_TRACE_FILENAMES": "1",
         "RAG_TRACE_USER_ID": str(uuid4() if other_user else uid),
     }
@@ -38,14 +39,30 @@ async def run_turn(*, stream=False, status=200, other_user=False, score=None):
 
 
 class TraceHttpTests(unittest.IsolatedAsyncioTestCase):
+    def check_logs(self, observed, references, *, chunks=True):
+        records = observed["logs"]
+        expected = ["rag.chunk"] if chunks else []
+        self.assertEqual([e["event"] for e in records],
+                         expected + ["context.assembled", "chat.finished"])
+        self.assertEqual(len({e["request_id"] for e in records}), 1)
+        assembled, summary = records[-2:]
+        self.assertEqual(assembled["reference_count"], references)
+        self.assertEqual(assembled["used_tokens"], summary["assembled_input_tokens"])
+        self.assertLessEqual(assembled["used_tokens"], assembled["input_budget"])
+        return (records[0] if chunks else None), summary
+
     async def test_source_in_payload_and_matching_ids(self):
         for stream in (False, True):
             with self.subTest(stream=stream):
                 response, observed = await run_turn(stream=stream)
                 self.assertEqual(response.status_code, 200)
-                row, summary = observed["logs"]
+                row, summary = self.check_logs(observed, 1)
                 self.assertEqual(row["event"], "rag.chunk")
                 self.assertEqual(row["label"], "S1")
+                self.assertEqual(row["prompt_label"], "S1")
+                self.assertEqual(summary["ollama_eval_count"], 11)
+                self.assertEqual(summary["ollama_prompt_eval_count"], 123)
+                self.assertEqual(summary["prompt_token_delta"], 123 - summary["assembled_input_tokens"])
                 self.assertEqual(row["filename"], "notes.txt")
                 self.assertTrue(row["sent"])
                 self.assertIn('[S1] "notes.txt"', observed["payload"]["messages"][-1]["content"])
@@ -62,18 +79,20 @@ class TraceHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_account_sees_only_summary(self):
         _, observed = await run_turn(other_user=True)
-        summary, = observed["logs"]
+        _, summary = self.check_logs(observed, 1, chunks=False)
         self.assertEqual(summary["sent_fragments"], 1)
         for key in ("notes.txt", "document_id", "chunk_id", "user_id"):
-            self.assertNotIn(key, str(summary))
+            self.assertNotIn(key, str(observed["logs"]))
 
     async def test_context_rejected_before_provider(self):
         response, observed = await run_turn(score=0.1)
         self.assertEqual(response.status_code, 200)
-        row, summary = observed["logs"]
+        row, summary = self.check_logs(observed, 0)
         self.assertEqual(summary["mode"], "chat")
         self.assertEqual(summary["selected_mode"], "dense")
         self.assertEqual(summary["decision"], "below_threshold")
+        self.assertIsNone(row["prompt_label"])
+        self.assertEqual(row["label"], "S1")
         self.assertEqual(summary["built_fragments"], 1)
         self.assertFalse(row["sent"])
         self.assertEqual(summary["sent_fragments"], 0)
@@ -83,20 +102,27 @@ class TraceHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_upstream_failure_has_no_confirmed_delivery(self):
         response, observed = await run_turn(status=503)
         self.assertEqual(response.status_code, 502)
-        row, summary = observed["logs"]
+        row, summary = self.check_logs(observed, 1)
         self.assertEqual(response.headers["X-Request-ID"], summary["request_id"])
         self.assertEqual(summary["finish_reason"], "error")
         self.assertEqual(summary["built_fragments"], 1)
         self.assertFalse(summary["upstream_accepted"])
+        self.assertEqual(row["label"], "S1")
+        self.assertNotIn("ollama_prompt_eval_count", summary)
         self.assertEqual(summary["sent_fragments"], 0)
         self.assertFalse(row["sent"])
 
+    @patch.dict(os.environ, {"CONTEXT_TRACE": "summary"})
     async def test_greeting_and_confirmation(self):
         for confirmation, reason in ((None, "chat_only"), ("Запомнил", "memory_confirmation")):
             response, observed, _ = await test_turn_http.ApiTests().call(
                 [{"role": "user", "content": "Привет!"}], confirmation=confirmation, stream=True,
             )
-            summary, = observed["logs"]
+            if confirmation:
+                summary, = observed["logs"]
+                self.assertEqual(summary["event"], "chat.finished")
+            else:
+                _, summary = self.check_logs(observed, 0, chunks=False)
             self.assertEqual(summary["decision"], reason)
             self.assertEqual(summary["request_id"], response.headers["x-request-id"])
             self.assertEqual(summary["candidate_count"], 0)

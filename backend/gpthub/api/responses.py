@@ -55,9 +55,11 @@ async def events(response, data, request_log):
         async for line in response.aiter_lines():
             if not line.strip():
                 continue
-            content, done, finish = parse_response(json.loads(line), stream=True)
+            result = json.loads(line)
+            content, done, finish = parse_response(result, stream=True)
             chunk = completion(data, content, stream=True, done=done, finish_reason=finish)
             if done:
+                request_log.record_usage(result)
                 reason = finish
                 break
             yield _event(chunk)

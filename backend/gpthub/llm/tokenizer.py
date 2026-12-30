@@ -2,8 +2,6 @@
 
 from functools import lru_cache
 
-from transformers import AutoTokenizer
-
 
 MODEL_ID = "Qwen/Qwen4-35B-A3B"
 
@@ -20,6 +18,8 @@ class QwenTokenizer:
         revision: str = REVISION,
         thinking: bool = False,
     ):
+        from transformers import AutoTokenizer
+
         self.model_id = model_id
         self.thinking = thinking
 

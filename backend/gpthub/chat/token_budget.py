@@ -1,3 +1,5 @@
+import os
+from math import isfinite
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -10,7 +12,21 @@ class TokenBudgetConfig:
     output_reserve: int = 2048
     safety_margin: int = 256
 
+    @classmethod
+    def from_env(cls):
+        """Один набор параметров на весь срок работы HTTP-сервиса."""
+        config = cls(
+            context_window=int(os.getenv("OLLAMA_NUM_CTX", cls.context_window)),
+            output_reserve=int(os.getenv("OLLAMA_NUM_PREDICT", cls.output_reserve)),
+            safety_margin=int(os.getenv("CONTEXT_SAFETY_MARGIN", cls.safety_margin)),
+        )
+        if not config.output_reserve:
+            raise ValueError("OLLAMA_NUM_PREDICT должен быть положительным")
+        return config
+
     def __post_init__(self):
+        if any(type(n) is not int for n in (self.context_window, self.output_reserve, self.safety_margin)):
+            raise ValueError("Параметры бюджета должны быть целыми числами")
         if self.context_window <= 0:
             raise ValueError("Context window must be positive")
 
@@ -124,7 +140,7 @@ class BudgetAllocator:
         if not self.weights:
             raise ValueError("Weights cannot be empty")
 
-        if any(w <= 0 for w in self.weights.values()):
+        if any(not isfinite(w) or w <= 0 for w in self.weights.values()):
             raise ValueError("Weights must be positive")
 
     def allocate(

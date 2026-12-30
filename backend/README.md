@@ -9,14 +9,18 @@
 flowchart TD
     W["Open WebUI · аккаунт, профиль, вложения"] --> A["api/app.py · HTTP и жизненный цикл"]
     A --> I["api/auth.py · личность пользователя"]
-    I --> D{"Подтверждение записи?"}
+    I --> C["chat/messages.py · разбор истории"]
+    C --> D{"Подтверждение записи?"}
     D -->|Да| S["api/responses.py · ответ или SSE"]
-    D -->|Нет| C["chat/messages.py · разбор истории"]
-    C --> U["chat/user_indexes.py · индекс аккаунта"]
-    U --> P["chat/document_context.py · нужен ли поиск"]
+    D -->|Нет| U["chat/user_indexes.py · индекс аккаунта"]
+    U --> P["chat/retrieval_policy.py · нужен ли поиск"]
     P -->|Да| R["rag/engine.py · поиск и фрагменты"]
-    P -->|Нет| O["llm/ollama.py · сообщения модели"]
-    R --> O
+    P -->|Нет| H["chat/context_pipeline.py"]
+    R --> F["chat/context_adapter.py"]
+    F --> H
+    C -->|История и данные| H
+    H --> K["chat/context_assembler.py · бюджет и отбор"]
+    K --> O["llm/ollama.py · готовые сообщения"]
     O --> S
 ```
 
@@ -27,7 +31,7 @@ flowchart TD
 | Внутри gpthub | Что менять здесь |
 |---|---|
 | [api](gpthub/api/) | HTTP, проверка JWT, ответы OpenAI и SSE. Новая точка входа для Uvicorn — `gpthub.api.app:app` |
-| [chat](gpthub/chat/) | История, решение о поиске, привязка файлов и индексов к пользователю |
+| [chat](gpthub/chat/) | История, решение о поиске, индексы аккаунтов, регулятор контекста и общий бюджет |
 | [rag/engine.py](gpthub/rag/engine.py) | `index_file`, `retrieve`, `search`, публикация и удаление версий |
 | [rag/factory.py](gpthub/rag/factory.py) | Сборка движка и его параметры для сервера и консоли |
 | [rag/ingestion](gpthub/rag/ingestion/) | Загрузка, чанкинг и добавление названия или раздела в представление для поиска |
@@ -36,7 +40,7 @@ flowchart TD
 | [rag/context_builder.py](gpthub/rag/context_builder.py) | Слияние фрагментов, раскрытие родителей, лимит документов и ссылки S1… |
 | [embeddings](gpthub/embeddings/) | Модель векторизации и кеш. Повторно использовать для долгосрочной памяти |
 | [llm](gpthub/llm/) | Запросы к генеративной модели |
-| [observability](gpthub/observability/) | Журнал `RequestLog`. Формат вывода пока сохранён |
+| [observability](gpthub/observability/) | Журнал `RequestLog`. События JSON связаны через request_id |
 | [memory](gpthub/memory/), [tools](gpthub/tools/), [agents](gpthub/agents/) | Зарезервированные пакеты. Реализация предстоит |
 | [cli.py](gpthub/cli.py) | Локальный чат с каталогом документов |
 
@@ -68,7 +72,7 @@ GPTHUB_BENCHMARK_DIR="$HOME/rag-engine/obsidian_benchmark_v4" python -m unittest
 |---|---|
 | serve.py | gpthub/api/app.py, auth.py, responses.py |
 | chat.py | gpthub/cli.py |
-| src/chat_context.py, chat_messages.py, user_indexes.py | gpthub/chat/document_context.py, messages.py, user_indexes.py |
+| src/chat_context.py, chat_messages.py, user_indexes.py | gpthub/chat/retrieval_policy.py, messages.py, user_indexes.py |
 | src/rag_engine.py, runtime.py | gpthub/rag/engine.py, factory.py |
 | src/contextual_indexing.py | gpthub/rag/ingestion/representation.py |
 | src/query_router.py, retrieval_fusion.py | gpthub/rag/retrieval/router.py, fusion.py |

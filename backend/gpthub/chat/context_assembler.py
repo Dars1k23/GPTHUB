@@ -18,7 +18,7 @@ from .context_selector import (
 from gpthub.observability.context_trace import (
     ContextTrace,
 )
-
+import json
 
 # =========================================================
 # Assembly result
@@ -120,7 +120,22 @@ class ContextAssembler:
             elif item.source == "rag":
                 label = f"S{len(documents) + 1}"
 
-                documents.append(f"[{label}]\n{item.content}")
+                filename = item.metadata.get("filename")
+                start = item.metadata.get("start")
+                end = item.metadata.get("end")
+
+                header = f"[{label}]"
+
+                if filename:
+                    header += " " + json.dumps(
+                        filename,
+                        ensure_ascii=False,
+                    )
+
+                if start is not None and end is not None:
+                    header += f" | chars {start}:{end}"
+
+                documents.append(f"{header}\n{item.content}")
 
                 references[label] = item.id
 
@@ -133,7 +148,10 @@ class ContextAssembler:
                     "unknown",
                 )
 
-                tools.append(f"Инструмент {name}:\n{item.content}")
+                if item.metadata.get("json_entry"):
+                    tools.append(item.content)
+                else:
+                    tools.append(f"Инструмент {name}:\n{item.content}")
 
         blocks = []
 
@@ -246,55 +264,55 @@ class ContextAssembler:
         optional_selected,
         allocation,
         *,
+        mandatory_result,
         trace=None,
     ):
-        selected = list(selected)
-        optional_selected = list(optional_selected)
+        """Убираем группы в прежнем порядке, измеряя целые варианты диалога."""
+        if not optional_selected:
+            return selected, mandatory_result
 
-        while True:
-            result = self._measure(
-                system_prompt,
-                query,
-                items,
-                selected,
-            )
+        limit = self.config.input_budget
+        full = self._measure(system_prompt, query, items, selected)
+        if full[3] <= limit:
+            return selected, full
 
-            remaining = self.config.input_budget - result[3]
+        # Сначала исключаем последний выбор наиболее заполненного источника.
+        # Этот порядок зависит только от квот, а не от результата токенизации.
+        stacks = {}
+        for group in optional_selected:
+            stacks.setdefault(group.source, []).append(group)
+        usage = self._source_usage(optional_selected)
+        order = []
+        while stacks:
+            source = max(stacks, key=lambda key: usage[key] / max(1, allocation[key]))
+            group = stacks[source].pop()
+            order.append(group)
+            usage[source] -= group.token_count
+            if not stacks[source]:
+                del stacks[source]
 
-            if remaining >= 0:
-                return selected, optional_selected
+        # Нижняя граница не помещается, верхняя уже проверена на этапе mandatory.
+        # Даже при нелинейном шаблоне сохраняем только измеренный допустимый
+        # вариант. Оставшееся место проверит этап перераспределения.
+        low, high = 0, len(order)
+        best = mandatory_result
+        kept = [group for group in selected if group.required]
+        while high - low > 1:
+            mid = (low + high) // 2
+            dropped = {group.items[0].id for group in order[:mid]}
+            trial = [group for group in selected if group.items[0].id not in dropped]
+            measured = self._measure(system_prompt, query, items, trial)
+            if measured[3] <= limit:
+                high, kept, best = mid, trial, measured
+            else:
+                low = mid
 
-            if not optional_selected:
-                raise ContextOverflowError("Mandatory context exceeds token budget")
-
-            last_by_source = {}
-
-            for group in optional_selected:
-                last_by_source[group.source] = group
-
-            usage = self._source_usage(optional_selected)
-
-            def load_ratio(group):
-                source = group.source
-
-                return usage[source] / max(1, allocation[source])
-
-            removed = max(
-                last_by_source.values(),
-                key=load_ratio,
-            )
-
+        for group in order[:high]:
             self._record(
-                trace,
-                removed,
-                stage="trim",
-                decision="removed",
-                reason="template_overflow",
-                remaining_tokens=remaining,
+                trace, group, stage="trim", decision="removed",
+                reason="template_overflow", remaining_tokens=limit - full[3],
             )
-
-            selected.remove(removed)
-            optional_selected.remove(removed)
+        return kept, best
 
     # -----------------------------------------------------
     # Dynamic redistribution
@@ -307,7 +325,7 @@ class ContextAssembler:
         items,
         optional,
         selected,
-        allocation,
+        current,
         *,
         trace=None,
     ):
@@ -317,13 +335,6 @@ class ContextAssembler:
         rounds = 0
 
         while True:
-            current = self._measure(
-                system_prompt,
-                query,
-                items,
-                selected,
-            )
-
             remaining = self.config.input_budget - current[3]
 
             if remaining <= 0:
@@ -373,6 +384,7 @@ class ContextAssembler:
                         groups=candidates,
                         budget=remaining,
                         already_selected=selected,
+                        first_only=True,
                     )
 
                     if not ranked:
@@ -393,6 +405,7 @@ class ContextAssembler:
 
                     if trial_remaining >= 0:
                         selected.append(candidate)
+                        current = trial_result
 
                         redistributed_ids.extend(item.id for item in candidate.items)
 
@@ -431,6 +444,7 @@ class ContextAssembler:
             selected,
             tuple(redistributed_ids),
             rounds,
+            current,
         )
 
     # -----------------------------------------------------
@@ -554,21 +568,15 @@ class ContextAssembler:
             trace.start_stage("trim")
 
         try:
-            selected, optional_selected = self._trim(
+            selected, initial_result = self._trim(
                 system_prompt,
                 query,
                 items,
                 selected,
                 optional_selected,
                 allocation,
+                mandatory_result=mandatory_result,
                 trace=trace,
-            )
-
-            initial_result = self._measure(
-                system_prompt,
-                query,
-                items,
-                selected,
             )
 
             initial_token_count = initial_result[3]
@@ -589,13 +597,14 @@ class ContextAssembler:
                 selected,
                 redistributed_ids,
                 rounds,
+                final_result,
             ) = self._redistribute(
                 system_prompt,
                 query,
                 items,
                 optional,
                 selected,
-                allocation,
+                initial_result,
                 trace=trace,
             )
 
@@ -616,12 +625,7 @@ class ContextAssembler:
                 messages,
                 references,
                 total_tokens,
-            ) = self._measure(
-                system_prompt,
-                query,
-                items,
-                selected,
-            )
+            ) = final_result
 
             if total_tokens > self.config.input_budget:
                 raise ContextOverflowError("Final context exceeds token budget")

@@ -21,10 +21,12 @@ class RequestLog:
     def __init__(self, query, *, user_id=None):
 
         self.request_id = uuid4().hex
-
         self.query_chars = len(query)
-
         self.mode = "chat"
+        self.sent_original_labels = None
+        self.label_map = None
+        self.input_tokens = None
+        self.sent_context_tokens = None
 
         # -------------------------------------------------
         # Trace configuration
@@ -227,7 +229,10 @@ class RequestLog:
 
         return self.context_trace
 
-    def record_context(self, result):
+    def record_context(self, result, *, label_map=None):
+        # Связь с rag.chunk нужна даже при отключении событий context.*.
+        self.label_map = None if label_map is None else dict(label_map)
+        self.input_tokens = result.token_count
 
         if self.context_trace_mode == "off":
             return
@@ -247,6 +252,16 @@ class RequestLog:
     # Generation lifecycle
     # =====================================================
 
+    def record_usage(self, result):
+        """Берём из финального ответа только числовые счётчики провайдера."""
+        for field in ("prompt_eval_count", "eval_count"):
+            value = result.get(field)
+            if type(value) is int and value >= 0:
+                self.summary["ollama_" + field] = value
+        reported = self.summary.get("ollama_prompt_eval_count")
+        if reported is not None and self.input_tokens is not None:
+            self.summary["prompt_token_delta"] = reported - self.input_tokens
+
     def start_generation(self, mode=None):
 
         if mode:
@@ -258,17 +273,17 @@ class RequestLog:
         self,
         *,
         with_context,
+        original_labels=None,
+        sent_context_tokens=None,
     ):
-        """
-        Upstream returned HTTP 2xx.
-
-        This does not prove that the model used
-        any particular source.
-        """
-
         self.accepted = True
-
         self.sent = bool(with_context)
+
+        self.sent_original_labels = (
+            None if original_labels is None else set(original_labels)
+        )
+
+        self.sent_context_tokens = sent_context_tokens
 
     # =====================================================
     # JSON event output
@@ -312,10 +327,28 @@ class RequestLog:
         # -------------------------------------------------
 
         for row in self.rows:
+            label = row["label"]
+
+            sent = (
+                self.sent
+                and label is not None
+                and (
+                    self.sent_original_labels is None
+                    or label in self.sent_original_labels
+                )
+            )
+
+            # Без сборки у CLI нумерация не меняется. При отказе API
+            # до сборки у кандидата есть только исходная метка поиска.
+            final_label = (
+                self.label_map.get(label) if self.label_map is not None
+                else label if sent else None
+            )
             self._emit(
                 "rag.chunk",
                 **row,
-                sent=(self.sent and row["label"] is not None),
+                prompt_label=final_label,
+                sent=sent,
             )
 
         # -------------------------------------------------
@@ -364,6 +397,22 @@ class RequestLog:
                 "assembled_excluded_items": (self.context_summary["excluded_items"]),
             }
 
+        sent_fragments = 0
+        context_tokens = 0
+
+        if self.sent:
+            sent_fragments = (
+                self.summary["built_fragments"]
+                if self.sent_original_labels is None
+                else len(self.sent_original_labels)
+            )
+
+            context_tokens = (
+                self.summary["built_context_tokens"]
+                if self.sent_context_tokens is None
+                else self.sent_context_tokens
+            )
+
         self._emit(
             "chat.finished",
             mode=self.mode,
@@ -371,8 +420,8 @@ class RequestLog:
             **self.summary,
             **context_fields,
             upstream_accepted=self.accepted,
-            sent_fragments=(self.summary["built_fragments"] if self.sent else 0),
-            context_tokens=(self.summary["built_context_tokens"] if self.sent else 0),
+            sent_fragments=sent_fragments,
+            context_tokens=context_tokens,
             generation_ms=round(
                 generation_ms,
                 3,

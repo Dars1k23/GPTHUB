@@ -1,7 +1,7 @@
 # GPTHUB
 
 Локальный LLM-хаб с Open WebUI, Ollama, поиском по документам и мониторингом.
-[Карта серверного кода](backend/README.md) · [Что исправить перед памятью](docs/before-memory.md)
+[Карта серверного кода](backend/README.md) · [Аудит и архитектура контекста](docs/before-memory.md) · [Чтение логов](docs/rag-tracing.md)
 
 ## Структура репозитория
 
@@ -36,6 +36,8 @@ python -m gpthub.cli --help
 | `RAG_CORPUS` | путь к корпусу документов на хосте |
 | `RAG_AUTO_MEMORY_USERS` | аккаунты с автоматическим извлечением личных фактов |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | адрес Ollama из сети контейнера и имя модели |
+| `OLLAMA_NUM_CTX`, `OLLAMA_NUM_PREDICT`, `CONTEXT_SAFETY_MARGIN` | окно, резерв ответа и запас для HTTP. По умолчанию 8192, 2048 и 256 |
+| `CONTEXT_TRACE` | off, summary (по умолчанию) или detailed для выбранного RAG_TRACE_USER_ID |
 | `POSTGRES_PASSWORD` | пароль базы данных |
 | `WEBUI_SECRET_KEY` | секрет для подписи сессий Open WebUI (генерируйте `openssl rand -hex 32`) |
 | `OPENAI_API_KEY` | ключ OpenAI-совместимого API (OpenRouter) |

@@ -207,22 +207,53 @@ class UserIndexes:
             except Exception:
                 log.exception("RAG cleanup failed, retrying on next pass")
 
-    def search(self, user_id, query, history, document_ids, request_log=None):
+    def search(
+        self,
+        user_id,
+        query,
+        history,
+        document_ids,
+        request_log=None,
+        *,
+        structured=False,
+    ):
+
+        empty_context = None if structured else ""
+
         if chat_only(query):
             if request_log is not None:
-                request_log.record_decision("chat", "chat_only")
-            return "", "chat"
+                request_log.record_decision(
+                    "chat",
+                    "chat_only",
+                )
+
+            return empty_context, "chat"
+
         active = self._active_index(user_id)
+
         with active.engine.index_lock:
             result = chat_context(
-                active.engine, query, history, document_ids, log=request_log
+                active.engine,
+                query,
+                history,
+                document_ids,
+                log=request_log,
+                structured=structured,
             )
-        # По выбранным файлам API уже дождался индексации. Фоновая работа
-        # с другими файлами не должна менять ответ на "ещё индексируется".
-        if not document_ids and result[1] in ("empty_index", "no_match") and active.running():
+
+        if (
+            not document_ids
+            and result[1] in ("empty_index", "no_match")
+            and active.running()
+        ):
             if request_log is not None:
-                request_log.record_decision("indexing", "indexing_in_progress")
-            return "", "indexing"
+                request_log.record_decision(
+                    "indexing",
+                    "indexing_in_progress",
+                )
+
+            return empty_context, "indexing"
+
         return result
 
     def close(self):

@@ -202,8 +202,11 @@ def relevance_score(result) -> float | None:
     built = getattr(result, "context_result", None)
     if built is None:
         return result.reranked[0].retrieval_score
-    best = min((f.best_match for f in built.fragments),
-               key=lambda m: (m.rank, m.input_index), default=None)
+    best = min(
+        (f.best_match for f in built.fragments),
+        key=lambda m: (m.rank, m.input_index),
+        default=None,
+    )
     return best.retrieval_score if best else None
 
 
@@ -221,49 +224,127 @@ def chat_context(
     *,
     log=None,
     config: RetrievalPolicyConfig = DEFAULT_CONFIG,
-) -> tuple[str, str]:
-    """Возвращает контекст и итоговый режим чата, включая причины отказа от RAG."""
+    structured: bool = False,
+):
+    """Return accepted RAG context and final chat mode.
+
+    structured=False:
+        Return rendered context as a string.
+
+    structured=True:
+        Return ContextResult or None.
+    """
+
     query = query.strip()
-    explicit = is_explicit_request(query, document_ids)
+
+    explicit = is_explicit_request(
+        query,
+        document_ids,
+    )
+
     follow_up = False
     threshold = score = None
 
-    def decide(mode, reason, context=""):
+    def decide(
+        mode,
+        reason,
+        context="",
+        context_result=None,
+    ):
         if log is not None:
             log.record_decision(
-                mode, reason, explicit=explicit, follow_up=follow_up,
-                scope_count=1 if isinstance(document_ids, str) else len(document_ids or ()),
-                threshold=threshold, decision_score=score,
+                mode,
+                reason,
+                explicit=explicit,
+                follow_up=follow_up,
+                scope_count=(
+                    1 if isinstance(document_ids, str) else len(document_ids or ())
+                ),
+                threshold=threshold,
+                decision_score=score,
             )
+
+        if structured:
+            return context_result, mode
+
         return context, mode
 
     if chat_only(query):
-        return decide("chat", "chat_only")
+        return decide(
+            "chat",
+            "chat_only",
+        )
 
     search_query = query
+
     if config.follow_up_enabled and not document_ids:
-        search_query, follow_up = resolve_follow_up(query, history)
+        search_query, follow_up = resolve_follow_up(
+            query,
+            history,
+        )
+
         explicit = explicit or follow_up
 
     if not engine.documents:
-        return decide("empty_index" if explicit else "chat", "empty_index")
-    if not explicit and not config.implicit_search_enabled:
-        return decide("chat", "implicit_search_disabled")
+        return decide(
+            "empty_index" if explicit else "chat",
+            "empty_index",
+        )
 
-    # Не расширяем поиск за пределы прикреплённых документов.
+    if not explicit and not config.implicit_search_enabled:
+        return decide(
+            "chat",
+            "implicit_search_disabled",
+        )
+
     scope = {"document_id": document_ids} if document_ids else {}
-    result = engine.search(search_query, top_k=config.top_k, **scope)
+
+    result = engine.search(
+        search_query,
+        top_k=config.top_k,
+        **scope,
+    )
+
     if log is not None:
-        log.record_search(result, config.top_k)
+        log.record_search(
+            result,
+            config.top_k,
+        )
 
     score = relevance_score(result)
+
     if score is None:
         reason = "empty_context" if result.reranked else "no_results"
-        return decide("no_match" if explicit else "chat", reason)
 
-    # Явный запрос по документам не фильтруем порогом фонового поиска.
+        return decide(
+            "no_match" if explicit else "chat",
+            reason,
+        )
+
     if not explicit:
-        threshold = relevance_threshold(result.retrieval_mode, config)
+        threshold = relevance_threshold(
+            result.retrieval_mode,
+            config,
+        )
+
         if not check_relevance(result, config):
-            return decide("chat", "below_threshold")
-    return decide(result.retrieval_mode, "context_accepted", result.context)
+            return decide(
+                "chat",
+                "below_threshold",
+            )
+
+    built = getattr(
+        result,
+        "context_result",
+        None,
+    )
+
+    if structured and built is None:
+        raise RuntimeError("Accepted RAG result has no structured context")
+
+    return decide(
+        result.retrieval_mode,
+        "context_accepted",
+        context=result.context,
+        context_result=built,
+    )

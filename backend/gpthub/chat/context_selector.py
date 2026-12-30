@@ -340,6 +340,7 @@ class ContextSelector:
         already_selected=None,
         trace: ContextTrace | None = None,
         stage: TraceStage = "initial",
+        first_only: bool = False,
     ):
         if type(budget) is not int or budget < 0:
             raise ValueError("Invalid selection budget")
@@ -365,8 +366,6 @@ class ContextSelector:
             group for group in (already_selected or []) if group.source == source
         ]
 
-        query_terms = {}
-        candidate_terms = {}
         selected_terms = []
         covered_terms = {}
         seen_signatures = set()
@@ -398,79 +397,53 @@ class ContextSelector:
                 remaining_tokens=remaining,
             )
 
-        # ---------------------------------------------
-        # Prepare lexical features
-        # ---------------------------------------------
+        # Для этих источников полезность не меняется после каждого выбора.
+        # Одна стабильная сортировка вместо повторной оценки всей истории.
+        if source != "rag":
+            def priority(pair):
+                index, group = pair
+                if source == "history":
+                    return self.history_utility(group, len(groups) - 1 - index)
+                if source == "memory":
+                    return self.memory_utility(group)
+                return self.tool_utility(group)
 
-        if source == "rag":
-            query_terms = self.term_extractor(query)
+            # В длинном чате добавка за давность становится меньше точности
+            # float. При равной оценке оставляем более свежий ход.
+            if source == "history":
+                candidates.reverse()
+            scored = [(priority(pair), pair[1]) for pair in candidates]
+            for utility, group in sorted(scored, key=lambda pair: pair[0], reverse=True):
+                if group.token_count > remaining:
+                    record(group, "skipped", "insufficient_budget")
+                    continue
+                record(group, "selected", "highest_utility", utility=utility)
+                selected.append(group)
+                remaining -= group.token_count
+                if first_only:
+                    break
+            return selected
 
-            candidate_terms = {
-                index: self.group_terms(group) for index, group in candidates
-            }
-
-            for group in previous:
-                terms = self.group_terms(group)
-
-                selected_terms.append(terms)
-
-                covered_terms = merge_features(
-                    covered_terms,
-                    terms,
-                )
-
-                seen_signatures.add(self.group_signature(group))
-
-        # ---------------------------------------------
-        # Candidate evaluation
-        # ---------------------------------------------
+        # Только у документов новизна и сходство зависят от предыдущих решений.
+        query_terms = self.term_extractor(query)
+        candidate_terms = {i: self.group_terms(group) for i, group in candidates}
+        for group in previous:
+            terms = self.group_terms(group)
+            selected_terms.append(terms)
+            covered_terms = merge_features(covered_terms, terms)
+            seen_signatures.add(self.group_signature(group))
 
         def evaluate(index, group):
-
-            if source == "rag":
-                terms = candidate_terms[index]
-
-                novelty = weighted_novelty(
-                    query_terms,
-                    terms,
-                    covered_terms,
-                )
-
-                redundancy = self.redundancy(
-                    terms,
-                    selected_terms,
-                )
-
-                utility = self.rag_utility(
-                    relevance=group.relevance,
-                    novelty=novelty,
-                    token_count=group.token_count,
-                    redundancy=redundancy,
-                )
-
-                return utility, novelty, redundancy
-
-            if source == "history":
-                age = len(groups) - 1 - index
-
-                return (
-                    self.history_utility(group, age),
-                    None,
-                    None,
-                )
-
-            if source == "memory":
-                return (
-                    self.memory_utility(group),
-                    None,
-                    None,
-                )
-
-            return (
-                self.tool_utility(group),
-                None,
-                None,
+            terms = candidate_terms[index]
+            novelty = weighted_novelty(query_terms, terms, covered_terms)
+            redundancy = self.redundancy(terms, selected_terms)
+            utility = self.rag_utility(
+                relevance=group.relevance,
+                novelty=novelty,
+                token_count=group.token_count,
+                redundancy=redundancy,
             )
+            return utility, novelty, redundancy
 
         # ---------------------------------------------
         # Greedy iterative selection
@@ -480,16 +453,9 @@ class ContextSelector:
             available = []
 
             for index, group in candidates:
-                if source == "rag":
-                    signature = self.group_signature(group)
-
-                    if signature in seen_signatures:
-                        record(
-                            group,
-                            "skipped",
-                            "exact_duplicate",
-                        )
-                        continue
+                if self.group_signature(group) in seen_signatures:
+                    record(group, "skipped", "exact_duplicate")
+                    continue
 
                 if group.token_count > remaining:
                     record(
@@ -529,7 +495,7 @@ class ContextSelector:
             # Stop if no useful RAG candidates remain
             # -----------------------------------------
 
-            if source == "rag" and best_score <= self.config.min_utility:
+            if best_score <= self.config.min_utility:
                 for metrics, index, group in scored_candidates:
                     utility, novelty, redundancy = metrics
 
@@ -561,17 +527,13 @@ class ContextSelector:
 
             remaining -= best_group.token_count
 
-            if source == "rag":
-                terms = candidate_terms[best_index]
+            if first_only:
+                break
 
-                selected_terms.append(terms)
-
-                covered_terms = merge_features(
-                    covered_terms,
-                    terms,
-                )
-
-                seen_signatures.add(self.group_signature(best_group))
+            terms = candidate_terms[best_index]
+            selected_terms.append(terms)
+            covered_terms = merge_features(covered_terms, terms)
+            seen_signatures.add(self.group_signature(best_group))
 
             candidates = [
                 (index, group) for index, group in candidates if index != best_index

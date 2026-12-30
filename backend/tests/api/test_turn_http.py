@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import os
 import json
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -16,7 +17,10 @@ from fastapi import Request
 from gpthub.api.app import app
 from gpthub.api.auth import MODEL_ID, verified_user
 from gpthub.api.responses import events
+from gpthub.chat.context_pipeline import ContextPipeline
+from gpthub.chat.token_budget import TokenCounter
 from gpthub.chat.messages import MEMORY_PREFIX
+from tests.chat.test_context_assembler import MockTokenizer
 from gpthub.chat.retrieval_policy import chat_context, resolve_follow_up
 from gpthub.observability.request_log import RequestLog
 
@@ -25,7 +29,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def call(
         self, messages, *, stream=False, failure=None, files=None, broken=False,
         confirmation=None, wrong_signature=False, missing_job=False,
-        engine=None, user_id=None, upstream_status=200,
+        engine=None, user_id=None, upstream_status=200, config=None,
     ):
         """Только локальный ASGI и имитация HTTP-ответа Ollama."""
         observed = {}
@@ -37,13 +41,14 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             jobs.append(job)
         indexes.schedule.return_value = [] if missing_job else jobs
 
-        def search(uid, query, history, ids, log):
+        def search(uid, query, history, ids, log, *, structured=False):
+            self.assertTrue(structured)
             if failure:
                 raise failure
             if engine is not None:
-                return chat_context(engine, query, history, ids, log=log)
+                return chat_context(engine, query, history, ids, log=log, structured=structured)
             observed["followup"] = resolve_follow_up(query, history)
-            return "", "chat"
+            return None, "chat"
 
         indexes.search.side_effect = search
 
@@ -58,13 +63,15 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             if broken:
                 return httpx.Response(200, json={"error": "test"})
             return httpx.Response(upstream_status, json={
+                "prompt_eval_count": 123, "eval_count": 11,
                 "message": {"content": "часть"}, "done": True, "done_reason": "length",
             })
 
         with ThreadPoolExecutor(1) as pool, patch.dict(app.dependency_overrides, {verified_user: identity}):
             async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
-                fake = SimpleNamespace(worker=pool, indexes=indexes, client=client)
-                transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+                pipeline = ContextPipeline(counter=TokenCounter(MockTokenizer()), config=config)
+                fake = SimpleNamespace(worker=pool, indexes=indexes, client=client, context_pipeline=pipeline)
+                transport = httpx.ASGITransport(app=app, raise_app_exceptions=failure is None)
                 with patch.object(app, "state", fake), redirect_stdout(io.StringIO()) as output:
                     async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
                         response = await api.post("/v1/chat/completions", json={
@@ -93,6 +100,18 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(value, sent[-1]["content"])
             self.assertEqual(str(sent).count(value), 1)
         self.assertEqual(observed["followup"], ("Кто принял заказ?\nА когда она его получила?", True))
+
+    @patch.dict(os.environ, {"CONTEXT_TRACE": "summary"})
+    async def test_mandatory_overflow_before_generation(self):
+        for stream in (False, True):
+            response, observed, _ = await self.call(
+                [{"role": "user", "content": "я" * 9000}], stream=stream,
+            )
+            self.assertEqual(response.status_code, 413)
+            self.assertNotIn("payload", observed)
+            self.assertEqual([e["event"] for e in observed["logs"]],
+                             ["context.incomplete", "chat.finished"])
+            self.assertEqual(observed["logs"][-1]["request_id"], response.headers["x-request-id"])
 
     async def test_greeting_skips_index(self):
         response, _, indexes = await self.call([{"role": "user", "content": "Привет!"}])

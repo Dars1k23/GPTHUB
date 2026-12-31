@@ -1,8 +1,10 @@
 """Mint a short-lived identity only for the internal RAG chat provider."""
+
 import asyncio
 import base64
 import hashlib
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -13,7 +15,8 @@ from fastapi import HTTPException
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.storage.provider import Storage
-from .profile_memory import apply_memory
+
+from .profile_memory import apply_memory, session_context
 
 
 async def attachments(user, metadata):
@@ -42,8 +45,13 @@ async def attachments(user, metadata):
             raise HTTPException(403, "Вложение недоступно для этого аккаунта")
         path = await asyncio.to_thread(Storage.get_file, file.path)
         raw = await asyncio.to_thread(Path(path).read_bytes)
-        files.append({"id": file_id, "name": file.filename,
-                      "data": base64.b64encode(raw).decode("ascii")})
+        files.append(
+            {
+                "id": file_id,
+                "name": file.filename,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }
+        )
     return files
 
 
@@ -54,28 +62,53 @@ async def add_identity(url, headers, user, payload, metadata):
         raise ValueError("RAG requires an authenticated user")
     payload.pop("rag_attachments", None)
     memory_confirmation = None
+    memory_context = None
+    memory_backend = os.getenv("GPTHUB_MEMORY_BACKEND", "legacy")
+    if memory_backend not in {"legacy", "session", "off"}:
+        raise ValueError("Invalid memory backend")
     messages = payload.get("messages") or []
     # Native memory and skill results can follow the latest user message.
-    latest = next((msg for msg in reversed(messages) if msg.get("role") == "user"), None)
+    latest = next(
+        (msg for msg in reversed(messages) if msg.get("role") == "user"), None
+    )
     if latest is not None:
         content = latest.get("content")
         if isinstance(content, str) and not content.startswith("### Task:"):
-            memory_confirmation = await apply_memory(user, payload, metadata)
+            if memory_backend == "legacy":
+                memory_confirmation = await apply_memory(user, payload, metadata)
             files = await attachments(user, metadata)
             if files:
                 payload["rag_attachments"] = files
                 latest["content"] = re.sub(
-                    r"^<attached_files>.*?</attached_files>\s*", "", content,
-                    count=1, flags=re.DOTALL,
+                    r"^<attached_files>.*?</attached_files>\s*",
+                    "",
+                    content,
+                    count=1,
+                    flags=re.DOTALL,
                 )
-    digest = hashlib.sha256(json.dumps(
-        payload.get("rag_attachments", []), sort_keys=True, separators=(",", ":")
-    ).encode()).hexdigest()
+            if memory_backend == "session":
+                memory_context = await session_context(
+                    user, metadata, latest["content"].strip()
+                )
+    digest = hashlib.sha256(
+        json.dumps(
+            payload.get("rag_attachments", []), sort_keys=True, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
     now = int(time.time())
     secret = Path("/run/secrets/rag_jwt").read_text().strip()
     headers["X-OpenWebUI-User-Jwt"] = jwt.encode(
-        {"sub": str(user.id), "iss": "open-webui", "aud": "gpthub-rag",
-         "iat": now, "exp": now + 300, "attachments_sha256": digest,
-         "memory_confirmation": memory_confirmation},
-        secret, algorithm="HS256",
+        {
+            "sub": str(user.id),
+            "iss": "open-webui",
+            "aud": "gpthub-rag",
+            "iat": now,
+            "exp": now + 300,
+            "attachments_sha256": digest,
+            "memory_backend": memory_backend,
+            "memory_context": memory_context,
+            "memory_confirmation": memory_confirmation,
+        },
+        secret,
+        algorithm="HS256",
     )

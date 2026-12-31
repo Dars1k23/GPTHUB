@@ -41,10 +41,13 @@ flowchart TD
 | [embeddings](gpthub/embeddings/) | Модель векторизации и кеш. Повторно использовать для долгосрочной памяти |
 | [llm](gpthub/llm/) | Запросы к генеративной модели |
 | [observability](gpthub/observability/) | Журнал `RequestLog`. События JSON связаны через request_id |
-| [memory](gpthub/memory/), [tools](gpthub/tools/), [agents](gpthub/agents/) | Зарезервированные пакеты. Реализация предстоит |
+| [memory](gpthub/memory/) | Движок памяти с версиями, отдельными источниками, поиском и подтверждением конфликтов |
+| [tools](gpthub/tools/), [agents](gpthub/agents/) | Зарезервированные пакеты. Реализация предстоит |
 | [cli.py](gpthub/cli.py) | Локальный чат с каталогом документов |
 
-Текущий профиль хранится в Open WebUI. Его адаптеры находятся в [integrations/openwebui/gpthub](../integrations/openwebui/gpthub/). Внутри контейнера это пакет `open_webui.gpthub`. В нём `identity.py` обрабатывает пользователя и вложения, `profile_memory.py` читает и сохраняет факты, `profile_facts.py` содержит правила извлечения.
+Параметр GPTHUB_MEMORY_BACKEND в корневом .env должен совпадать у rag и open-webui. По умолчанию используется legacy. Режим session предназначен для проверки в одном процессе. Явные записи сохраняются только до перезапуска, команды «Покажи память» и «Забудь ID» относятся к этому процессу. Режим off отключает профиль GPTHUB. Перенос старых записей не выполняется.
+
+В режиме legacy профиль хранится в Open WebUI. Его адаптеры находятся в [integrations/openwebui/gpthub](../integrations/openwebui/gpthub/). Внутри контейнера это пакет `open_webui.gpthub`. В нём `identity.py` обрабатывает пользователя и вложения, `profile_memory.py` читает и сохраняет факты, `profile_facts.py` содержит правила извлечения.
 
 ## Локальная работа
 

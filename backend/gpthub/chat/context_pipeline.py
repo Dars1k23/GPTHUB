@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from uuid import UUID
 
 from gpthub.chat.context_adapter import ContextAdapter
 from gpthub.chat.context_assembler import AssembledContext, ContextAssembler
@@ -12,18 +13,23 @@ from gpthub.chat.token_budget import (
     TokenCounter,
 )
 from gpthub.llm.tokenizer import get_tokenizer
+from gpthub.memory.models import MemoryResult
 from gpthub.rag.context_builder import ContextResult, SourceReference
 
 
 @dataclass(frozen=True)
 class PreparedContext:
     assembly: AssembledContext
+
     references: dict[str, tuple[SourceReference, ...]]
-    # Исходная метка RAG → метка в сообщении модели после отбора.
+
     label_map: dict[str, str]
+
+    selected_memory_ids: tuple[UUID, ...] = ()
 
     @property
     def original_labels(self) -> tuple[str, ...]:
+
         return tuple(self.label_map)
 
 
@@ -54,10 +60,15 @@ class ContextPipeline:
         rag_result: ContextResult | None,
         system_prompt: str,
         trace=None,
+        memory_result: MemoryResult | None = None,
+        include_legacy_profile: bool = True,
     ) -> PreparedContext:
         adapted = self.adapter.adapt_rag(rag_result)
-
-        items = list(adapted.items)
+        adapted_memory = self.adapter.adapt_memory(memory_result)
+        items = [
+            *adapted.items,
+            *adapted_memory.items,
+        ]
 
         # Инструкции обязательны и учитываются до распределения бюджета.
         instructions = []
@@ -102,7 +113,11 @@ class ContextPipeline:
             )
 
             is_profile = entry["type"] == "profile"
-
+            if not include_legacy_profile and (
+                is_profile
+                or (entry["type"] == "tool" and entry.get("name") == "recall_memories")
+            ):
+                continue
             items.append(
                 ContextItem(
                     id=f"data:{index}",
@@ -135,4 +150,5 @@ class ContextPipeline:
             assembly=result,
             references=references,
             label_map=label_map,
+            selected_memory_ids=adapted_memory.resolve_selected(result.selected_ids),
         )

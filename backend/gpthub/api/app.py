@@ -4,11 +4,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
-import logging
 from functools import partial
 from pathlib import Path
 from uuid import UUID
@@ -19,16 +19,21 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from gpthub.api.auth import MODEL_ID, verified_user
+from gpthub.api.memory import REVIEW_COMMAND, MemoryTurn, prepare_memory
 from gpthub.api.responses import completion, confirmation_events, events, parse_response
-from gpthub.llm.ollama import OllamaGenerator
+from gpthub.chat.context_assembler import ContextOverflowError
+from gpthub.chat.context_pipeline import ContextPipeline
 from gpthub.chat.messages import Message, parse_messages
 from gpthub.chat.retrieval_policy import chat_only
-from gpthub.observability.request_log import RequestLog
-from gpthub.chat.user_indexes import UserIndexes
 from gpthub.chat.token_budget import TokenBudgetConfig
+from gpthub.chat.user_indexes import UserIndexes
+from gpthub.llm.ollama import OllamaGenerator
+from gpthub.memory import create_memory_engine
+from gpthub.memory.enums import MemoryIntent
+from gpthub.memory.router import MemoryRouter
+from gpthub.observability.request_log import RequestLog
 
-from gpthub.chat.context_pipeline import ContextPipeline
-from gpthub.chat.context_assembler import ContextOverflowError
+logger = logging.getLogger(__name__)
 
 generator = OllamaGenerator(
     model=os.getenv("OLLAMA_MODEL", "qwen4:35b-a3b-q4_K_M"),
@@ -44,12 +49,17 @@ async def cleanup_loop(app, interval):
                 app.state.indexes.cleanup,
             )
         except Exception:
-            logging.exception("RAG cleanup skipped, retrying on next pass")
+            logger.exception("RAG cleanup skipped, retrying on next pass")
         await asyncio.sleep(interval)
 
 
 @asynccontextmanager
 async def lifespan(app):
+    backend = os.getenv("GPTHUB_MEMORY_BACKEND", "legacy")
+    if backend not in {"legacy", "session", "off"}:
+        raise RuntimeError("Invalid GPTHUB_MEMORY_BACKEND")
+    app.state.memory_backend = backend
+    app.state.memory_engine = create_memory_engine() if backend == "session" else None
     app.state.signing_key = Path("/run/secrets/rag_jwt").read_text().strip()
     if len(app.state.signing_key) < 32:
         raise RuntimeError("Missing or short signing key")
@@ -185,7 +195,11 @@ async def chat(
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     state = request.app.state
-    confirmation = request.state.memory_confirmation
+    backend = getattr(state, "memory_backend", "legacy")
+    if backend != getattr(request.state, "memory_backend", "legacy"):
+        raise HTTPException(503, "Несогласованная конфигурация памяти.")
+    memory = MemoryTurn()
+    confirmation = request.state.memory_confirmation if backend == "legacy" else None
     if not confirmation and body.rag_attachments:
         digest = hashlib.sha256(
             json.dumps(
@@ -203,6 +217,42 @@ async def chat(
             query = "Кратко опиши содержание приложенного документа, его тему и основные выводы."
     elif not confirmation and not query:
         raise HTTPException(400, "Нужен текстовый вопрос")
+    if backend == "off" and (
+        REVIEW_COMMAND.fullmatch(turn.query)
+        or MemoryRouter().route(turn.query).intent
+        in {
+            MemoryIntent.REMEMBER,
+            MemoryIntent.CORRECT,
+            MemoryIntent.INSPECT,
+            MemoryIntent.FORGET,
+        }
+    ):
+        confirmation = "Память GPTHUB отключена."
+    if backend == "session" and turn.query:
+        engine = state.memory_engine
+        command = REVIEW_COMMAND.fullmatch(turn.query) or engine.router.route(
+            turn.query
+        ).intent in {
+            MemoryIntent.REMEMBER,
+            MemoryIntent.CORRECT,
+            MemoryIntent.INSPECT,
+            MemoryIntent.FORGET,
+        }
+        try:
+            memory = await asyncio.to_thread(
+                prepare_memory,
+                engine,
+                user_id,
+                getattr(request.state, "memory_context", None),
+                turn.query,
+            )
+        except Exception as error:
+            if command:
+                raise HTTPException(503, "Память сеанса недоступна.") from error
+            logger.warning("Memory unavailable (%s)", type(error).__name__)
+        confirmation = memory.answer
+        if command and confirmation is None:
+            confirmation = "Память недоступна для этого сообщения. Изменений нет."
     request_log = RequestLog(query, user_id=user_id)
     headers = {"X-Request-ID": request_log.request_id}
     client_response.headers.update(headers)
@@ -235,7 +285,12 @@ async def chat(
         system_prompt = generator.system_prompt(
             has_context=rag_result is not None,
             mode=mode,
-            has_turn_data=bool(turn.memory or turn.current_tool_results or turn.assistant_steps),
+            has_turn_data=bool(
+                (memory.result and memory.result.hits)
+                or turn.memory
+                or turn.current_tool_results
+                or turn.assistant_steps
+            ),
         )
 
         trace = request_log.create_context_trace()
@@ -247,6 +302,8 @@ async def chat(
             rag_result=rag_result,
             system_prompt=system_prompt,
             trace=trace,
+            memory_result=memory.result,
+            include_legacy_profile=backend == "legacy",
         )
 
         try:
@@ -293,6 +350,15 @@ async def chat(
             original_labels=prepared.original_labels,
             sent_context_tokens=(prepared.assembly.source_usage["rag"]),
         )
+        if memory.access and prepared.selected_memory_ids:
+            try:
+                await asyncio.to_thread(
+                    state.memory_engine.mark_used,
+                    prepared.selected_memory_ids,
+                    memory.access,
+                )
+            except Exception as error:
+                logger.warning("Memory accounting failed (%s)", type(error).__name__)
         if body.stream:
             return StreamingResponse(
                 events(response, data, request_log),

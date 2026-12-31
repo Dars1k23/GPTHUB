@@ -54,6 +54,7 @@ services:
     environment:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${RAG_QDRANT_KEY:?Set RAG_QDRANT_KEY in .env}
+      GPTHUB_MEMORY_BACKEND: "${GPTHUB_MEMORY_BACKEND:-legacy}"
       RAG_COLLECTION: ${RAG_COLLECTION:-gpthub_rag_v11}
       RAG_DATA_DIR: /data
       RAG_ATTACHMENT_TTL_DAYS: ${RAG_ATTACHMENT_TTL_DAYS:-30}
@@ -90,6 +91,7 @@ services:
       - "3000:8080" 
     environment:
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+      - GPTHUB_MEMORY_BACKEND=${GPTHUB_MEMORY_BACKEND:-legacy}
       - RAG_AUTO_MEMORY_USERS=${RAG_AUTO_MEMORY_USERS:-}
       - DATABASE_URL=postgresql://gpthub_admin:${POSTGRES_PASSWORD}@db:5432/openwebui
         # - PIPELINES_URLS=http://pipelines:9099
